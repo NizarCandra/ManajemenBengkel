@@ -15,11 +15,34 @@ class DatabaseSeeder extends Seeder
      */
     public function run(): void
     {
-        // User::factory(10)->create();
+        $accounts = [
+            ['name' => 'Andi Saputra', 'email' => 'manager@bengkel.test', 'role' => 'manager', 'password' => 'manager123'],
+            ['name' => 'Sinta Maharani', 'email' => 'kasir@bengkel.test', 'role' => 'cashier', 'password' => 'kasir123'],
+            ['name' => 'Doni Saputra', 'email' => 'mekanik@bengkel.test', 'role' => 'mechanic', 'password' => 'mekanik123'],
+            ['name' => 'Raka Pratama', 'email' => 'pelanggan@bengkel.test', 'role' => 'customer', 'password' => 'pelanggan123'],
+        ];
 
-        User::factory()->create([
-            'name' => 'Test User',
-            'email' => 'test@example.com',
-        ]);
+        foreach ($accounts as $account) {
+            $user = User::firstOrNew(['email' => $account['email']]);
+
+            if (! $user->exists) {
+                $user->fill($account);
+            } else {
+                // Preserve existing profile/password, but repair a legacy default role.
+                $user->role = $account['role'];
+            }
+
+            $user->save();
+        }
+
+        // Legacy local accounts from the original project. Only their role is repaired.
+        foreach ([
+            'manajer@bengkel.com' => 'manager',
+            'kasir@bengkel.com' => 'cashier',
+            'mekanik@bengkel.com' => 'mechanic',
+            'pelanggan@bengkel.com' => 'customer',
+        ] as $email => $role) {
+            User::where('email', $email)->update(['role' => $role]);
+        }
     }
 }

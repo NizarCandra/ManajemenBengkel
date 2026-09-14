@@ -2,6 +2,7 @@
 @import 'tailwindcss';
 @import './operations.css';
 @import './responsive.css';
+@import './workspace.css';
 
 :root { --ink:#14232d; --muted:#7b8990; --line:#e7ecec; --canvas:#f6f8f7; --card:#fff; }
 * { box-sizing:border-box; }
