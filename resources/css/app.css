@@ -1,0 +1,17 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap');
+@import 'tailwindcss';
+@import './operations.css';
+@import './responsive.css';
+
+:root { --ink:#14232d; --muted:#7b8990; --line:#e7ecec; --canvas:#f6f8f7; --card:#fff; }
+* { box-sizing:border-box; }
+body { margin:0; font-family:'DM Sans',sans-serif; }
+button,input,select,textarea { font:inherit; }
+button { cursor:pointer; }
+[data-theme='dark'] .ops-page { background:#102022; color:#e8f1ef; }
+[data-theme='dark'] .ops-sidebar,[data-theme='dark'] .ops-header,[data-theme='dark'] .ops-card,[data-theme='dark'] .ops-metrics article { background:#17292b; border-color:#385154; color:#e8f1ef; }
+[data-theme='dark'] .ops-brand,[data-theme='dark'] .ops-sidebar nav a.active,[data-theme='dark'] .ops-card h2 { color:#e8f1ef; }
+[data-theme='dark'] .ops-sidebar nav a { color:#aec0c1; }
+[data-theme='dark'] .ops-sidebar nav a.active,[data-theme='dark'] .ops-sidebar nav a:hover { background:#1e4a47; color:#9be2d9; }
+[data-theme='dark'] .ops-card p,[data-theme='dark'] td { color:#aec0c1; }
+[data-theme='dark'] .ops-header-actions select,[data-theme='dark'] .ops-header-actions button,[data-theme='dark'] .form-card input,[data-theme='dark'] .form-card select,[data-theme='dark'] .form-card textarea,[data-theme='dark'] .booking-form input,[data-theme='dark'] .booking-form select,[data-theme='dark'] .booking-form textarea { background:#102022; color:#e8f1ef; border-color:#385154; }
