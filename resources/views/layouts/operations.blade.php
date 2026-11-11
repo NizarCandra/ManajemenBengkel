@@ -5,16 +5,17 @@
             'label' => 'Manager / Owner',
             'items' => [
                 'dashboard' => 'Dashboard',
-                'data' => 'Manajemen Data',
-                'pricing' => 'Pengaturan Harga',
-                'assignment' => 'Penugasan',
-                'notifications' => 'Notifikasi',
+                'inventory' => 'Manajemen Stok',
+                'accounts' => 'Manajemen Akun',
+                'pricing' => 'Layanan & Promo',
             ],
         ],
         'cashier' => [
             'label' => 'Kasir',
             'items' => [
                 'dashboard' => 'Dashboard',
+                'booking' => 'Persetujuan booking',
+                'assignment' => 'Penugasan mekanik',
                 'invoice' => 'Buat Invoice',
                 'payments' => 'Pembayaran',
                 'transactions' => 'Riwayat Transaksi',
@@ -26,10 +27,7 @@
             'label' => 'Mekanik',
             'items' => [
                 'dashboard' => 'Dashboard',
-                'jobs' => 'Job List',
-                'pickup' => 'Antar Jemput',
-                'service' => 'Servis',
-                'delivery' => 'Pengantaran',
+                'jobs' => 'Job Saya',
             ],
         ],
         'customer' => [
@@ -45,16 +43,19 @@
     ];
     $pageTitles = [
         'dashboard' => 'Ringkasan hari ini',
-        'data' => 'Manajemen data bengkel',
-        'pricing' => 'Harga, diskon & komisi',
+        'inventory' => 'Manajemen stok',
+        'accounts' => 'Manajemen akun',
+        'pricing' => 'Layanan & promo',
         'assignment' => 'Penugasan mekanik',
         'notifications' => 'Pusat notifikasi',
         'invoice' => 'Invoice servis',
+        'booking' => 'Persetujuan booking',
         'payments' => 'Pembayaran',
         'transactions' => 'Riwayat transaksi',
         'reports' => 'Laporan kasir',
         'receipt' => 'Cetak nota',
-        'jobs' => 'Job list hari ini',
+        'notifications' => 'Pusat notifikasi',
+        'jobs' => 'Job saya',
         'pickup' => 'Job antar jemput',
         'service' => 'Pekerjaan servis',
         'delivery' => 'Job pengantaran',
@@ -63,20 +64,29 @@
         'history' => 'Riwayat servis',
     ];
     $currentNavigation = $navigation[$role];
-    $primaryRole = $accountRole ?? session('account_role', $role);
+    $currentPageTitle = $section === 'booking' && $role === 'cashier' ? 'Persetujuan booking' : $pageTitles[$section];
+    $primaryRole = $accountRole ?? $role;
     $primaryNavigation = $navigation[$primaryRole] ?? $currentNavigation;
-    $headerRole = $role === $primaryRole ? $currentNavigation['label'] : 'Pratinjau '.$currentNavigation['label'];
-    $sidebarRole = $role === $primaryRole ? $currentNavigation['label'] : 'Pratinjau '.$currentNavigation['label'];
+    $headerRole = $role === $primaryRole ? $currentNavigation['label'] : 'Pemantauan '.$currentNavigation['label'];
+    $sidebarRole = $role === $primaryRole ? $currentNavigation['label'] : 'Pemantauan '.$currentNavigation['label'];
+    $unreadNotificationCount = $notifications->whereNull('read_at')->count();
+    $notificationHint = [
+        'manager' => 'Stok sparepart yang perlu direstok',
+        'cashier' => 'Booking customer baru dan servis yang selesai',
+        'mechanic' => 'Penugasan baru dari Kasir',
+        'customer' => 'Status dan penyelesaian servis kendaraan',
+    ][$role] ?? 'Pembaruan aktivitas bengkel';
 @endphp
 <!doctype html>
 <html lang="id" data-theme="light">
 <head>
     <meta charset="utf-8">
+    <meta name="color-scheme" content="light">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{{ $pageTitles[$section] }} | Bengkel Apps</title>
+    <title>{{ $currentPageTitle }} | Bengkel Apps</title>
     @vite(['resources/css/app.css', 'resources/js/app.js'])
 </head>
-<body class="ops-page">
+<body class="ops-page" data-live-url="{{ route('workspace.live', $section) }}" data-live-version="{{ $liveVersion }}">
     <div class="ops-shell">
         <aside class="ops-sidebar">
             <a class="ops-brand" href="{{ route('dashboard') }}">
@@ -114,14 +124,22 @@
             <header class="ops-header">
                 <div>
                     <p>{{ $headerRole }} &middot; Bengkel Apps</p>
-                    <h1>{{ $pageTitles[$section] }}</h1>
+                    <h1>{{ $currentPageTitle }}</h1>
                 </div>
                 <div class="ops-header-actions">
                     <button type="button" class="theme-toggle" data-theme-toggle>Tema gelap</button>
-                    @if($canPreview ?? session('is_manager'))
+                    <a class="ops-notification-button {{ $unreadNotificationCount ? 'has-unread' : '' }}"
+                       data-notification-link
+                       href="{{ route('workspace.section', 'notifications') }}"
+                       aria-label="Notifikasi{{ $unreadNotificationCount ? ': '.$unreadNotificationCount.' belum dibaca' : '' }}"
+                       title="{{ $notificationHint }}">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>
+                        @if($unreadNotificationCount)<span aria-live="polite">{{ $unreadNotificationCount > 99 ? '99+' : $unreadNotificationCount }}</span>@endif
+                    </a>
+                    @if($canPreview ?? false)
                         <form method="post" action="{{ route('dashboard.role') }}">
                             @csrf
-                            <label class="sr-only" for="role-preview">Pratinjau role</label>
+                            <label class="sr-only" for="role-preview">Pantau role</label>
                             <select id="role-preview" name="role" onchange="this.form.submit()">
                                 <option value="manager" @selected($role === 'manager')>Manager</option>
                                 <option value="cashier" @selected($role === 'cashier')>Kasir</option>
@@ -136,14 +154,14 @@
                 </div>
             </header>
 
-            <div class="ops-content">
+            <div class="ops-content" id="ops-content">
                 @if(session('success'))
                     <div class="ops-alert success">✓ {{ session('success') }}</div>
                 @endif
                 @if($errors->any())
                     <div class="ops-alert error">{{ $errors->first() }}</div>
                 @endif
-                @include("roles.{$role}.{$section}")
+                @include("roles.{$role}.".($viewSection ?? $section))
             </div>
         </main>
     </div>
@@ -183,6 +201,6 @@
         <input type="hidden" name="action" id="quick-action-value">
         <input type="hidden" name="note" value="Aksi dari dashboard">
     </form>
-    <script>window.__BENGKEL_APP__ = { csrf: @json(csrf_token()) };</script>
+    <script>window.__BENGKEL_APP__ = { csrf: @json(csrf_token()), liveUrl: @json(route('workspace.live', $section)), liveVersion: @json($liveVersion) };</script>
 </body>
 </html>
