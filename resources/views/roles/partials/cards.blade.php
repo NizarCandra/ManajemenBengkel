@@ -3,7 +3,9 @@
         <div>
             <span>{{ $hero['kicker'] }}</span>
             <h2>{{ $hero['title'] }}</h2>
-            <p>{{ $hero['description'] }}</p>
+            @if(! empty($hero['description']))
+                <p>{{ $hero['description'] }}</p>
+            @endif
         </div>
 
         @if(! empty($hero['link']))
@@ -32,7 +34,6 @@
             <article class="ops-card">
                 <span class="kicker">{{ $card['kicker'] }}</span>
                 <h2>{{ $card['title'] }}</h2>
-                <p>{{ $card['description'] }}</p>
 
                 @if(! empty($card['link']))
                     <a href="{{ $card['link'] }}">{{ $card['action'] }}</a>

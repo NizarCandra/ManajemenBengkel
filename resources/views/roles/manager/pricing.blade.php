@@ -1,19 +1,52 @@
-@include('roles.partials.cards', [
-    'cards' => [
-        ['kicker' => 'HARGA JASA', 'title' => 'Mulai Rp 100.000', 'description' => 'Ganti oli, tune up, servis AC, dan inspeksi.', 'dialog' => 'price-form', 'action' => 'Ubah harga jasa'],
-        ['kicker' => 'ANTAR JEMPUT', 'title' => 'Rp 30.000 PP', 'description' => 'Dalam radius 5 km · komisi trip Rp 10.000.', 'dialog' => 'price-form', 'action' => 'Atur ongkos trip'],
-        ['kicker' => 'DISKON & KOMISI', 'title' => 'Komisi jasa 10%', 'description' => 'Diskon member 5% untuk jasa tertentu.', 'dialog' => 'price-form', 'action' => 'Atur komisi'],
-    ],
-])
+<section class="ops-hero compact">
+    <div>
+        <span>LAYANAN & PROMO</span>
+        <h2>Atur harga layanan dengan cepat.</h2>
+        <p>Tarif jasa, biaya antar-jemput, dan diskon akan dipakai otomatis saat Kasir membuat invoice.</p>
+    </div>
+</section>
 
-<section class="ops-card table-card">
-    <h2>Aturan aktif</h2>
-    <table>
-        <thead><tr><th>Komponen</th><th>Nilai</th><th>Status</th></tr></thead>
-        <tbody>
-            <tr><td>Biaya antar jemput PP</td><td>Rp 30.000</td><td><b class="tag green">Aktif</b></td></tr>
-            <tr><td>Komisi antar jemput / trip</td><td>Rp 10.000</td><td><b class="tag green">Aktif</b></td></tr>
-            <tr><td>Komisi mekanik</td><td>10% jasa</td><td><b class="tag green">Aktif</b></td></tr>
-        </tbody>
-    </table>
+<section class="ops-grid two manager-pricing-top">
+    <form class="ops-card form-card" method="post" action="{{ route('manager.service-catalogs.store') }}">
+        @csrf
+        <span class="kicker">LAYANAN BARU</span>
+        <h2>Tambah jasa servis</h2>
+        <p>Cukup isi nama layanan dan tarif jasa. Kode layanan dibuat otomatis.</p>
+        <div class="form-row">
+            <label>Nama layanan<input name="name" required maxlength="255" placeholder="Contoh: Ganti oli mesin"></label>
+            <label>Tarif jasa<input name="labor_price" type="number" min="0" inputmode="numeric" value="0" required></label>
+        </div>
+        <button class="ops-primary" type="submit">Tambah layanan</button>
+    </form>
+
+    <form class="ops-card form-card" method="post" action="{{ route('manager.pricing-rule.store') }}">
+        @csrf
+        <span class="kicker">ATURAN BIAYA</span>
+        <h2>Antar-jemput dan promo</h2>
+        <p>Satu pengaturan untuk semua invoice baru.</p>
+        <div class="form-row">
+            <label>Biaya antar-jemput<input name="pickup_delivery_fee" type="number" min="0" inputmode="numeric" value="{{ (int) $pricingRule->pickup_delivery_fee }}" required></label>
+            <label>Jenis diskon<select name="discount_type"><option value="none" @selected($pricingRule->discount_type === 'none')>Tidak ada diskon</option><option value="percent" @selected($pricingRule->discount_type === 'percent')>Persentase (%)</option><option value="fixed" @selected($pricingRule->discount_type === 'fixed')>Nominal (Rp)</option></select></label>
+            <label>Nilai diskon<input name="discount_value" type="number" min="0" inputmode="numeric" value="{{ (int) $pricingRule->discount_value }}"></label>
+        </div>
+        <button class="ops-primary" type="submit">Simpan aturan biaya</button>
+    </form>
+</section>
+
+<section class="ops-card service-management">
+    <div class="manager-section-heading"><div><span class="kicker">DAFTAR LAYANAN</span><h2>Tarif jasa aktif</h2></div><small>Ubah nominal lalu tekan Simpan harga pada layanan yang dipilih.</small></div>
+    <div class="service-list">
+        @forelse($serviceCatalogs as $catalog)
+            <article class="service-item">
+                <div><h3>{{ $catalog->name }}</h3><p>Kode layanan: {{ $catalog->code }}</p></div>
+                <form method="post" action="{{ route('manager.service-catalogs.price', $catalog) }}" class="service-price-form">
+                    @csrf
+                    <span>Rp</span><label class="sr-only" for="service-price-{{ $catalog->id }}">Tarif {{ $catalog->name }}</label><input id="service-price-{{ $catalog->id }}" name="labor_price" type="number" min="0" inputmode="numeric" value="{{ (int) $catalog->labor_price }}" required>
+                    <button class="ops-secondary" type="submit">Simpan harga</button>
+                </form>
+            </article>
+        @empty
+            <div class="empty-state"><strong>Belum ada layanan</strong><small>Tambahkan layanan servis pertama melalui formulir di atas.</small></div>
+        @endforelse
+    </div>
 </section>

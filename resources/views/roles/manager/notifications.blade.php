@@ -6,8 +6,10 @@
 
 @include('roles.partials.cards', [
     'cards' => [
-        ['kicker' => 'PENUGASAN', 'title' => $unassigned.' booking belum ditugaskan', 'description' => 'Pilih mekanik untuk meneruskan booking ke Job List mekanik.', 'link' => route('workspace.section', 'assignment'), 'action' => 'Atur penugasan →'],
-        ['kicker' => 'JEMPUT', 'title' => $latePickups.' jadwal jemput terlambat', 'description' => 'Terhitung dari jadwal jemput dan status kendaraan saat ini.', 'link' => route('workspace.section', 'assignment'), 'action' => 'Periksa penugasan →'],
+        ['kicker' => 'PENUGASAN', 'title' => $unassigned.' booking menunggu penugasan Kasir', 'description' => 'Kasir memilih mekanik setelah menyetujui booking.', 'link' => route('dashboard'), 'action' => 'Kembali ke ringkasan →'],
+        ['kicker' => 'JEMPUT', 'title' => $latePickups.' jadwal jemput terlambat', 'description' => 'Terhitung dari jadwal jemput dan status kendaraan saat ini.', 'link' => route('dashboard'), 'action' => 'Lihat pekerjaan →'],
         ['kicker' => 'STOK', 'title' => $lowStock.' stok perlu perhatian', 'description' => 'Notifikasi stok akan memakai data sparepart setelah stok diisi.', 'action' => 'Catat tindak lanjut'],
     ],
 ])
+
+@include('roles.partials.notifications')

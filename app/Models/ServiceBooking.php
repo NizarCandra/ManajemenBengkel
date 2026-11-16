@@ -13,7 +13,7 @@ class ServiceBooking extends Model
     use HasFactory;
 
     protected $fillable = [
-        'booking_code', 'user_id', 'vehicle_id', 'service_date', 'service_time', 'service',
+        'booking_code', 'booking_source', 'user_id', 'customer_name', 'customer_phone', 'customer_email', 'vehicle_id', 'service_catalog_id', 'service_date', 'service_time', 'service',
         'complaint', 'pickup_type', 'pickup_address', 'pickup_time', 'note',
         'complaint_photo_path', 'initial_mileage', 'final_mileage', 'status',
     ];
@@ -21,6 +21,16 @@ class ServiceBooking extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
+    }
+
+    public function getCustomerDisplayNameAttribute(): string
+    {
+        return $this->customer_name ?: ($this->user?->name ?? 'Customer tanpa akun');
+    }
+
+    public function getCustomerDisplayContactAttribute(): ?string
+    {
+        return $this->customer_phone ?: $this->customer_email ?: $this->user?->email;
     }
 
     public function assignment(): HasOne
@@ -33,6 +43,11 @@ class ServiceBooking extends Model
         return $this->belongsTo(Vehicle::class);
     }
 
+    public function serviceCatalog(): BelongsTo
+    {
+        return $this->belongsTo(ServiceCatalog::class);
+    }
+
     public function progresses(): HasMany
     {
         return $this->hasMany(ServiceProgress::class);
@@ -41,5 +56,22 @@ class ServiceBooking extends Model
     public function invoice(): HasOne
     {
         return $this->hasOne(Invoice::class);
+    }
+
+    public function nextStatuses(): array
+    {
+        return match ($this->status) {
+            'Menunggu mekanik jemput' => ['Mekanik menuju lokasi'],
+            'Mekanik menuju lokasi' => ['Kendaraan dijemput'],
+            'Kendaraan dijemput' => ['Sampai bengkel'],
+            'Menunggu servis' => ['Sampai bengkel'],
+            'Sampai bengkel' => ['Sedang dikerjakan'],
+            'Sedang dikerjakan' => ['QC selesai'],
+            'QC selesai' => ['Sudah selesai'],
+            'Sudah selesai' => $this->pickup_type === 'pickup' ? ['Menunggu mekanik antar'] : [],
+            'Menunggu mekanik antar' => ['Mekanik menuju rumah'],
+            'Mekanik menuju rumah' => ['Kendaraan diantar'],
+            default => [],
+        };
     }
 }

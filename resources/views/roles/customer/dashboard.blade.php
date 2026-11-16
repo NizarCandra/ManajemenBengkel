@@ -10,7 +10,6 @@
         'metrics' => [
             ['Tanggal servis', \Carbon\Carbon::parse($latestBooking->service_date)->translatedFormat('d M'), 'Pukul '.$latestBooking->service_time],
             ['Kedatangan', $pickup ? 'Antar jemput' : 'Datang sendiri', $pickup ? 'Jemput '.$latestBooking->pickup_time : 'Ke bengkel'],
-            ['Jenis servis', $latestBooking->service, 'Keluhan sudah dikirim'],
             ['Status', $latestBooking->status, 'Menunggu update bengkel'],
         ],
         'cards' => [

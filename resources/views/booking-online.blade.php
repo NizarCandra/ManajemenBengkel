@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="id" data-theme="light">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Booking tanpa akun | Bengkel Apps</title>
+    @vite(['resources/css/app.css', 'resources/js/app.js'])
+</head>
+<body class="ops-page">
+    <main class="ops-content guest-booking-page">
+        <a class="ops-preview-return" href="{{ route('landing') }}">Kembali ke beranda</a>
+        <section class="ops-hero compact">
+            <div>
+                <span>BOOKING ONLINE TANPA AKUN</span>
+                <h1>Jadwalkan servis kendaraan.</h1>
+                <p>Pilih layanan, jadwal, dan cara kedatangan. Tarif yang tampil adalah estimasi jasa; Kasir mengonfirmasi total akhir setelah pemeriksaan.</p>
+            </div>
+        </section>
+
+        @if(session('success'))<div class="ops-alert success">{{ session('success') }}</div>@endif
+        @if($errors->any())<div class="ops-alert error">{{ $errors->first() }}</div>@endif
+
+        <form class="ops-card booking-form" method="post" enctype="multipart/form-data" action="{{ route('booking.store') }}" novalidate data-booking-form>
+            @csrf
+            <div class="form-message error hidden" data-booking-error aria-live="polite"></div>
+            <div class="form-row">
+                <label>Nama Customer<input name="customer_name" maxlength="100" value="{{ old('customer_name') }}" required></label>
+                <label>Nomor telepon<input type="tel" name="customer_phone" maxlength="30" value="{{ old('customer_phone') }}" required></label>
+                <label>Email <small>(opsional)</small><input type="email" name="customer_email" maxlength="255" value="{{ old('customer_email') }}"></label>
+            </div>
+            <div class="form-row">
+                <label>Tanggal servis<input type="date" name="date" min="{{ now()->toDateString() }}" value="{{ old('date') }}" required></label>
+                <label>Jam datang / servis
+                    <select name="time" required data-service-slot data-slot-url="{{ route('booking.slots') }}" disabled>
+                        <option value="">Pilih tanggal terlebih dahulu</option>
+                        @if(old('time'))<option value="{{ old('time') }}" selected>{{ old('time') }} WIB</option>@endif
+                    </select>
+                    <small data-slot-help>Slot 1 jam, maksimal 1 booking online. Istirahat Dzuhur dan Ashar tidak tersedia. Booking minimal 2 jam sebelum jadwal.</small>
+                </label>
+            </div>
+            <label>Jenis layanan <small>(opsional, untuk estimasi awal)</small>
+                <select name="service_catalog_id">
+                    <option value="">Belum yakin — konsultasikan keluhan saya</option>
+                    @foreach($serviceCatalogs as $catalog)
+                        @php($available = ! $catalog->spare_part_id || ($catalog->sparePart && $catalog->sparePart->stock >= $catalog->spare_part_quantity))
+                        <option value="{{ $catalog->id }}" @selected((string) old('service_catalog_id') === (string) $catalog->id) @disabled(! $available)>
+                            {{ $catalog->name }} — jasa mulai Rp {{ number_format($catalog->labor_price, 0, ',', '.') }}{{ ! $available ? ' (stok pendukung habis)' : '' }}
+                        </option>
+                    @endforeach
+                </select>
+                <small>Biaya sparepart dan pekerjaan tambahan akan dikonfirmasi bengkel sebelum invoice diterbitkan.</small>
+            </label>
+            <label>Keluhan kendaraan<textarea name="complaint" rows="3" minlength="5" maxlength="1000" required placeholder="Jelaskan gejala atau kendala kendaraan">{{ old('complaint') }}</textarea></label>
+            <label>Foto keluhan <small>(opsional, maks. 4 MB)</small><input type="file" name="complaint_photo" accept="image/*"></label>
+            <fieldset>
+                <legend>Mode kedatangan</legend>
+                <label class="radio"><input type="radio" name="pickup" value="self" @checked(old('pickup', 'self') === 'self') data-pickup-choice> Datang sendiri</label>
+                <label class="radio"><input type="radio" name="pickup" value="pickup" @checked(old('pickup') === 'pickup') data-pickup-choice> Minta dijemput dan diantar</label>
+            </fieldset>
+            <div class="pickup-fields {{ old('pickup') === 'pickup' ? '' : 'hidden' }}" data-pickup-fields>
+                <div class="form-row">
+                    <label>Alamat jemput<textarea name="address" rows="2" maxlength="1000">{{ old('address') }}</textarea></label>
+                    <label>Jam jemput<input type="time" name="pickup_time" value="{{ old('pickup_time') }}"></label>
+                </div>
+            </div>
+            <label>Catatan tambahan <small>(opsional)</small><textarea name="note" rows="2" maxlength="500">{{ old('note') }}</textarea></label>
+            <button class="ops-primary" type="submit">Kirim booking ke Kasir</button>
+            <a class="ops-link-button" href="{{ route('booking.check') }}">Sudah pernah booking? Cek status booking</a>
+        </form>
+    </main>
+</body>
+</html>

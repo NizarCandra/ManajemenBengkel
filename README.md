@@ -47,6 +47,22 @@ Seeder memakai `firstOrCreate`, jadi tidak menimpa akun dengan email yang sudah 
 Skema dapat dibuat ulang pada database lokal kosong menggunakan `php artisan migrate --seed`.
 Jangan menjalankan `migrate:fresh` pada database yang berisi data nyata karena perintah itu menghapus seluruh tabel.
 
+## URL lokal dan HTTPS ngrok
+
+Untuk dipakai di komputer sendiri, gunakan `APP_URL=http://127.0.0.1:8000` lalu jalankan `php artisan serve`. Aplikasi tetap dapat digunakan melalui HTTP lokal.
+
+Untuk demonstrasi melalui HTTPS, jalankan aplikasi lalu buka terminal lain:
+
+```bash
+ngrok http 8000
+```
+
+Salin URL `https://...ngrok-free.app` yang diberikan ngrok ke `APP_URL` di `.env`, kemudian jalankan `php artisan config:clear`. Konfigurasi proxy aplikasi sudah mengenali HTTPS dari ngrok. Jangan memakai URL ngrok lama setelah tunnel dihentikan karena alamatnya dapat berubah.
+
+## Slot booking dan laporan kasir
+
+Jam servis diambil dari `config/workshop.php`; satu booking terjadwal diterima setiap jam agar dua mekanik lain tetap tersedia untuk walk-in dan pekerjaan offline. Slot Dzuhur pukul 12.00 dan Ashar pukul 15.00 ditutup untuk istirahat. Booking harus dibuat minimal dua jam sebelum jadwal. Kasir dapat mengunduh laporan berdasarkan periode dalam format Excel dan PDF dari menu **Laporan Kasir**.
+
 ## Email reset password
 
 Tautan reset password menggunakan `MAIL_*` di `.env` dan berlaku selama 60 menit. Pastikan `APP_URL` sesuai alamat aplikasi yang bisa dibuka penerima email; untuk produksi gunakan URL HTTPS publik.

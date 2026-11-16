@@ -88,7 +88,7 @@
 </head>
 <body class="ops-page" data-live-url="{{ route('workspace.live', $section) }}" data-live-version="{{ $liveVersion }}">
     <div class="ops-shell">
-        <aside class="ops-sidebar">
+        <aside class="ops-sidebar" id="ops-navigation" aria-label="Navigasi workspace">
             <a class="ops-brand" href="{{ route('dashboard') }}">
                 <span>BA</span>
                 <div>
@@ -98,7 +98,7 @@
             </a>
 
             <p class="ops-role">{{ strtoupper($sidebarRole) }}</p>
-            <nav>
+            <nav aria-label="Menu {{ $sidebarRole }}">
                 @foreach($currentNavigation['items'] as $key => $label)
                     <a class="{{ $section === $key ? 'active' : '' }}"
                        href="{{ $key === 'dashboard' ? route('dashboard') : route('workspace.section', $key) }}">
@@ -119,9 +119,14 @@
                 </form>
             </div>
         </aside>
+        <button class="ops-nav-backdrop" type="button" data-nav-close aria-label="Tutup navigasi" tabindex="-1"></button>
 
         <main class="ops-main">
             <header class="ops-header">
+                <button class="ops-nav-toggle" type="button" data-nav-toggle aria-controls="ops-navigation" aria-expanded="false">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+                    <span class="sr-only">Buka navigasi</span>
+                </button>
                 <div>
                     <p>{{ $headerRole }} &middot; Bengkel Apps</p>
                     <h1>{{ $currentPageTitle }}</h1>

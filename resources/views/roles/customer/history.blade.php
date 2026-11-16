@@ -2,7 +2,6 @@
     <div>
         <span>RIWAYAT SERVIS</span>
         <h2>Semua perawatan kendaraan tersimpan.</h2>
-        <p>Cari riwayat berdasarkan plat nomor dan lihat mekanik yang menangani antar jemput.</p>
     </div>
 </section>
 

@@ -27,7 +27,7 @@
                 <textarea name="condition_note" placeholder="Baret, KM awal, atau kondisi kendaraan"></textarea>
             </label>
         @elseif($type === 'delivery')
-            <label>KM akhir<input name="final_km" type="number" placeholder="Contoh: 24530"></label>
+            <label>KM akhir<input name="final_km" type="text" inputmode="numeric" pattern="[0-9]*" placeholder="Contoh: 24530"></label>
         @else
             <label>Estimasi waktu antar<input name="delivery_time" type="time"></label>
         @endif

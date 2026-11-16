@@ -1,9 +1,9 @@
 @if($hasRealBooking)
     @php
         $trackingSteps = $pickup
-            ? ['Menunggu mekanik jemput', 'Mekanik menuju lokasi', 'Kendaraan dijemput', 'Sampai bengkel', 'Sedang dikerjakan', 'Sudah selesai', 'Menunggu mekanik antar', 'Kendaraan diantar']
-            : ['Menunggu konfirmasi bengkel', 'Sampai bengkel', 'Sedang dikerjakan', 'Sudah selesai'];
-        $progresses = $latestBooking->progresses->keyBy('status');
+            ? ['Menunggu persetujuan kasir', 'Menunggu penugasan mekanik', 'Menunggu mekanik jemput', 'Mekanik menuju lokasi', 'Kendaraan dijemput', 'Sampai bengkel', 'Sedang dikerjakan', 'QC selesai', 'Sudah selesai', 'Menunggu mekanik antar', 'Mekanik menuju rumah', 'Kendaraan diantar']
+            : ['Menunggu persetujuan kasir', 'Menunggu penugasan mekanik', 'Menunggu servis', 'Sampai bengkel', 'Sedang dikerjakan', 'QC selesai', 'Sudah selesai', 'Siap diambil customer'];
+        $progresses = $latestBooking->progresses->groupBy('status')->map(fn ($items) => $items->last());
         $currentIndex = array_search($latestBooking->status, $trackingSteps, true);
         $currentIndex = $currentIndex === false ? 0 : $currentIndex;
     @endphp
@@ -12,7 +12,6 @@
         <div>
             <span>TRACKING BOOKING ASLI · {{ $latestBooking->booking_code }}</span>
             <h2>{{ $latestBooking->status }}</h2>
-            <p>{{ $pickup ? 'Layanan antar jemput aktif. Detail penugasan mekanik akan tampil di sini.' : 'Kendaraan akan ditangani sesuai jadwal servis Anda.' }}</p>
         </div>
     </section>
 
@@ -25,10 +24,22 @@
                     <div class="{{ $index <= $currentIndex ? 'done' : '' }}">
                         <i></i>
                         <strong>{{ $step }}</strong>
-                        <small>{{ $progresses->get($step)?->created_at?->translatedFormat('d M, H:i') ?? ($index === 0 ? 'Booking dibuat · '.\Carbon\Carbon::parse($latestBooking->created_at)->translatedFormat('d M, H:i') : 'Menunggu pembaruan') }}</small>
+                        <small>{{ $progresses->get($step)?->created_at?->translatedFormat('d M, H:i') ?? ($step === 'Menunggu persetujuan kasir' ? 'Booking dibuat · '.\Carbon\Carbon::parse($latestBooking->created_at)->translatedFormat('d M, H:i') : 'Menunggu pembaruan') }}</small>
                     </div>
                 @endforeach
             </div>
+                @if($latestBooking->progresses->isNotEmpty())
+                    <h3>Riwayat pembaruan</h3>
+                    <ol class="progress-history">
+                        @foreach($latestBooking->progresses->sortBy('created_at') as $progress)
+                            <li>
+                                <strong>{{ $progress->status }}</strong>
+                                <small>{{ $progress->created_at->translatedFormat('d M Y, H:i') }} · {{ $progress->updater?->name ?? 'Tim bengkel' }}</small>
+                                @if($progress->note)<p>{{ $progress->note }}</p>@endif
+                            </li>
+                        @endforeach
+                    </ol>
+                @endif
         </article>
 
         <article class="ops-card">
@@ -38,9 +49,11 @@
                 <div><dt>Jam servis</dt><dd>{{ \Carbon\Carbon::parse($latestBooking->service_time)->format('H:i') }}</dd></div>
                 <div><dt>Kedatangan</dt><dd>{{ $pickup ? 'Minta antar jemput' : 'Datang sendiri' }}</dd></div>
                 <div><dt>Mekanik</dt><dd>{{ $latestBooking->assignment?->mechanic?->name ?? 'Menunggu penugasan' }}</dd></div>
+                @if($latestBooking->customer_phone)<div><dt>Kontak</dt><dd>{{ $latestBooking->customer_phone }}</dd></div>@endif
                 @if($pickup)
                     <div><dt>Alamat jemput</dt><dd>{{ $latestBooking->pickup_address }}</dd></div>
                     <div><dt>Jam jemput</dt><dd>{{ \Carbon\Carbon::parse($latestBooking->pickup_time)->format('H:i') }}</dd></div>
+                    <div><dt>Jadwal antar</dt><dd>{{ $latestBooking->assignment?->delivery_scheduled_at?->translatedFormat('d M Y, H:i') ?? 'Dijadwalkan setelah servis selesai' }}</dd></div>
                 @endif
                 <div><dt>Keluhan</dt><dd>{{ $latestBooking->complaint }}</dd></div>
             </dl>
