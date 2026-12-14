@@ -37,6 +37,17 @@
             <span class="status {{ in_array($booking->status, $doneStatuses, true) ? 'done' : 'waiting' }}">{{ $booking->status }}</span>
         </div>
 
+        @if($booking->status === 'Siap diambil customer')
+            <article class="customer-pickup-ready">
+                <span class="kicker">LANGKAH TERAKHIR</span>
+                <h3>Kendaraan sudah bisa diambil</h3>
+                <p>Datang ke Kasir bengkel dan tunjukkan kode booking <strong>{{ $booking->booking_code }}</strong>. Kasir akan mengonfirmasi serah-terima; tidak ada tombol pengambilan online agar kendaraan tidak diserahkan tanpa verifikasi.</p>
+                @if($booking->invoice)<a class="ops-secondary" href="{{ route('workspace.section', 'invoice') }}">Lihat invoice lunas</a>@endif
+            </article>
+        @elseif($booking->status === 'Sudah diambil customer')
+            <p class="customer-picked-state">Kendaraan sudah diserahkan dan serah-terima telah dikonfirmasi Kasir.</p>
+        @endif
+
         <div class="ops-grid two customer-tracking-grid">
             <article class="ops-card">
                 <span class="kicker">PROGRES SERVIS</span>
@@ -80,6 +91,16 @@
                     @endif
                     <div><dt>Keluhan</dt><dd>{{ $booking->complaint }}</dd></div>
                 </dl>
+                @php
+                    $requestedBookingParts = $spareParts->whereIn('id', $booking->requested_spare_part_ids ?? []);
+                @endphp
+                @if($requestedBookingParts->isNotEmpty())
+                    <div class="customer-booking-requested-parts">
+                        <strong>Permintaan sparepart awal</strong>
+                        <small>{{ $requestedBookingParts->pluck('name')->join(', ') }}</small>
+                        <small>Belum ditagihkan. Mekanik akan memeriksa dan mengajukan persetujuan bila diperlukan.</small>
+                    </div>
+                @endif
                 @if($booking->complaint_photo_path)
                     <img class="booking-photo" src="{{ asset('storage/'.$booking->complaint_photo_path) }}" alt="Foto keluhan {{ $booking->booking_code }}">
                 @endif
@@ -90,9 +111,9 @@
         </div>
         @if($booking->serviceWorkRequests->isNotEmpty())
             <article class="ops-card customer-part-requests">
-                <span class="kicker">RINCIAN JASA PENGERJAAN</span>
-                <h3>Jasa pemasangan yang dicatat Mekanik</h3>
-                <p>Tarif jasa dari katalog Manager dicatat Mekanik dan masuk ke invoice tanpa persetujuan terpisah. Sparepart baru tetap memerlukan persetujuan Customer.</p>
+                <span class="kicker">PERSETUJUAN LAYANAN</span>
+                <h3>Usulan layanan dari Mekanik</h3>
+                <p>Periksa hasil pemeriksaan dan harga jasa. Layanan baru masuk ke invoice setelah Anda menyetujuinya.</p>
                 @foreach($booking->serviceWorkRequests->sortByDesc('created_at') as $workRequest)
                     @php($workRequestTotal = (float) $workRequest->labor_price + ((float) $workRequest->unit_price * $workRequest->quantity))
                     <div class="customer-part-request">
@@ -111,11 +132,11 @@
                             {{ match ($workRequest->status) { 'pending' => 'Perlu ditinjau', 'approved' => 'Disetujui', 'recorded' => 'Dicatat Mekanik', 'rejected' => 'Ditolak', default => $workRequest->status } }}
                         </span>
                         @if($workRequest->status === 'recorded')
-                            <small>Tarif jasa berasal dari katalog Manager dan tidak memerlukan persetujuan tambahan.</small>
+                            <small>Tarif jasa sudah dicatat pada booking lama.</small>
                         @elseif($workRequest->status === 'pending')
                             <form method="post" action="{{ route('customer.service-work-requests.decision', $workRequest) }}">
                                 @csrf
-                                <button class="ops-primary" type="submit" name="decision" value="approve">Setujui jasa &amp; barang</button>
+                                <button class="ops-primary" type="submit" name="decision" value="approve">Setujui layanan</button>
                                 <button class="ops-secondary" type="submit" name="decision" value="reject">Tolak usulan</button>
                             </form>
                         @elseif($workRequest->status === 'approved')

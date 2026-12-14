@@ -7,7 +7,9 @@
                 'dashboard' => 'Dashboard',
                 'inventory' => 'Manajemen Stok',
                 'accounts' => 'Manajemen Akun',
-                'pricing' => 'Layanan & Promo',
+                'services' => 'Layanan Servis',
+                'installation-labor' => 'Jasa Sparepart',
+                'pricing' => 'Promo & Biaya',
                 'payment-settings' => 'Gateway Pembayaran',
             ],
         ],
@@ -46,7 +48,9 @@
         'dashboard' => 'Ringkasan hari ini',
         'inventory' => 'Manajemen stok',
         'accounts' => 'Manajemen akun',
-        'pricing' => 'Layanan & promo',
+        'services' => 'Layanan servis',
+        'installation-labor' => 'Jasa sparepart',
+        'pricing' => 'Promo & biaya',
         'payment-settings' => 'Gateway pembayaran',
         'assignment' => 'Booking & Walk-in',
         'notifications' => 'Pusat notifikasi',
@@ -105,7 +109,23 @@
 
             <p class="ops-role">{{ strtoupper($sidebarRole) }}</p>
             <nav aria-label="Menu {{ $sidebarRole }}">
+                @php($managerSettings = ['services', 'installation-labor', 'pricing', 'payment-settings'])
                 @foreach($currentNavigation['items'] as $key => $label)
+                    @if($role === 'manager' && $key === 'services')
+                        <details class="ops-nav-group" @open(in_array($section, $managerSettings, true))>
+                            <summary>Pengaturan bengkel</summary>
+                            @foreach($managerSettings as $settingKey)
+                                <a class="{{ $section === $settingKey ? 'active' : '' }}"
+                                   href="{{ route('workspace.section', $settingKey) }}">
+                                    {{ $currentNavigation['items'][$settingKey] }}
+                                </a>
+                            @endforeach
+                        </details>
+                        @continue
+                    @endif
+                    @if($role === 'manager' && in_array($key, $managerSettings, true))
+                        @continue
+                    @endif
                     <a class="{{ $section === $key ? 'active' : '' }}"
                        href="{{ $key === 'dashboard' ? route('dashboard') : route('workspace.section', $key) }}">
                         {{ $label }}

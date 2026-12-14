@@ -55,7 +55,7 @@
                         @endif
                     @endif
                 @else
-                    <p class="inline-warning">Sparepart yang disetujui belum mencakup jasa pengerjaan. Mekanik perlu mencatat jasa pemasangan terkait dari katalog Manager; jasa tidak perlu persetujuan terpisah.</p>
+                    <p class="inline-warning">Sparepart yang disetujui belum memiliki layanan. Mekanik perlu mengajukan jasa dari katalog Manager dan Customer perlu menyetujuinya sebelum invoice diterbitkan.</p>
                 @endif
                 <button class="ops-primary" type="submit" @disabled(! $booking->serviceCatalog || $booking->partRequests->contains('status', 'pending') || $booking->serviceWorkRequests->contains('status', 'pending'))>Terbitkan invoice</button>
             </form>

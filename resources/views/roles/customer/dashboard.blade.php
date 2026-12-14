@@ -49,6 +49,10 @@
                     <dt>Kedatangan</dt>
                     <dd>{{ $booking->pickup_type === 'pickup' ? 'Antar jemput' : 'Datang sendiri' }}</dd>
                 </div>
+                <div>
+                    <dt>Mekanik</dt>
+                    <dd>{{ $booking->assignment?->mechanic?->name ?? 'Menunggu penugasan Kasir' }}</dd>
+                </div>
             </dl>
             <p class="customer-complaint"><strong>Keluhan:</strong> {{ $booking->complaint }}</p>
             <div class="customer-booking-actions">
@@ -83,6 +87,9 @@
             <div class="customer-history-preview">
                 <div>
                     <strong>{{ $booking->service }}</strong>
+                    @if($booking->status === 'Siap diambil customer')
+                        <small class="customer-pickup-hint">Datang ke Kasir dengan kode booking untuk mengambil kendaraan.</small>
+                    @endif
                     <small>{{ $booking->booking_code }} · {{ \Carbon\Carbon::parse($booking->service_date)->translatedFormat('d M Y') }}</small>
                 </div>
                 <span class="status done">{{ $booking->status }}</span>

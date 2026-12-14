@@ -155,7 +155,7 @@
                     <label>Layanan
                         <select name="service_catalog_id" required>
                             <option value="">Pilih layanan</option>
-                            @foreach($serviceCatalogs->where('is_active', true) as $catalog)
+                            @foreach($serviceCatalogs->where('is_active', true)->whereNull('spare_part_id') as $catalog)
                                 @php($available = ! $catalog->spare_part_id || ($catalog->sparePart && $catalog->sparePart->stock >= $catalog->spare_part_quantity))
                                 <option value="{{ $catalog->id }}" @disabled(! $available)>
                                     {{ $catalog->name }} · Jasa Rp {{ number_format($catalog->labor_price, 0, ',', '.') }}
@@ -210,9 +210,9 @@
                 <label>Nama customer<input name="customer_name" maxlength="100" required></label>
                 <label>No. telepon <small>(opsional)</small><input name="customer_phone" type="tel" maxlength="30"></label>
                 <label>Jasa servis
-                    <select name="service_catalog_id" required @disabled($serviceCatalogs->where('is_active', true)->isEmpty())>
+                    <select name="service_catalog_id" required @disabled($serviceCatalogs->where('is_active', true)->whereNull('spare_part_id')->isEmpty())>
                         <option value="">Pilih jasa</option>
-                        @foreach($serviceCatalogs->where('is_active', true) as $catalog)
+                        @foreach($serviceCatalogs->where('is_active', true)->whereNull('spare_part_id') as $catalog)
                             <option value="{{ $catalog->id }}">
                                 {{ $catalog->name }} · Jasa Rp {{ number_format($catalog->labor_price, 0, ',', '.') }}
                                 @if($catalog->sparePart && $catalog->spare_part_quantity > 0)
@@ -224,8 +224,8 @@
                     </select>
                 </label>
                 <label>Catatan <small>(opsional)</small><input name="note" maxlength="500" placeholder="Contoh: ganti oli dan pemeriksaan rem"></label>
-                <button class="ops-primary" type="submit" @disabled($serviceCatalogs->where('is_active', true)->isEmpty())>Buat invoice walk-in</button>
-                @if($serviceCatalogs->where('is_active', true)->isEmpty())<p class="inline-warning">Tambahkan layanan servis di menu Manager terlebih dahulu.</p>@endif
+                <button class="ops-primary" type="submit" @disabled($serviceCatalogs->where('is_active', true)->whereNull('spare_part_id')->isEmpty())>Buat invoice walk-in</button>
+                @if($serviceCatalogs->where('is_active', true)->whereNull('spare_part_id')->isEmpty())<p class="inline-warning">Tambahkan layanan servis di menu Manager terlebih dahulu.</p>@endif
             </form>
         </div>
     </details>

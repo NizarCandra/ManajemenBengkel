@@ -733,12 +733,17 @@ class OperationsWorkspaceTest extends TestCase
             'diagnosis' => 'Dinamo starter perlu dibersihkan.',
         ])->assertSessionHas('success');
         $workRequest = ServiceWorkRequest::where('service_booking_id', $booking->id)->firstOrFail();
-        $this->assertSame('recorded', $workRequest->status);
+        $this->assertSame('pending', $workRequest->status);
         $this->get($statusUrl)
             ->assertOk()
             ->assertSee('Dinamo starter perlu dibersihkan.')
-            ->assertSee('Tarif jasa berasal dari katalog Manager dan tidak memerlukan persetujuan tambahan.')
-            ->assertDontSee('Setujui jasa &amp; barang');
+            ->assertSee('Setujui layanan');
+        $approvalUrl = URL::temporarySignedRoute('booking.guest-service-work-requests.decision', now()->addDays(30), [
+            'booking' => $booking->booking_code,
+            'workRequest' => $workRequest->id,
+        ]);
+        $this->post($approvalUrl, ['decision' => 'approve'])->assertSessionHas('success');
+        $this->assertSame('approved', $workRequest->fresh()->status);
         $this->withSession($mechanicSession)->post(route('assignments.status', $assignment), ['status' => 'Sudah selesai'])->assertSessionHas('success');
         foreach (['Kendaraan dijemput', 'Sampai bengkel', 'QC selesai'] as $status) {
             $this->assertDatabaseHas('service_progresses', ['service_booking_id' => $booking->id, 'status' => $status]);
@@ -853,7 +858,7 @@ class OperationsWorkspaceTest extends TestCase
             'spare_part_quantity' => 0,
             'is_active' => true,
         ]);
-        $this->withSession($session)->get('/workspace/pricing')
+        $this->withSession($session)->get('/workspace/services')
             ->assertOk()
             ->assertSee('Hapus layanan')
             ->assertSee('DELETE-UNUSED-SERVICE');
@@ -1183,10 +1188,10 @@ class OperationsWorkspaceTest extends TestCase
         ]);
         $managerSession = ['role' => 'manager', 'account_role' => 'manager', 'user_id' => $manager->id, 'user_email' => $manager->email];
 
-        $this->withSession($managerSession)->get('/workspace/pricing')
+        $this->withSession($managerSession)->get('/workspace/installation-labor')
             ->assertOk()
             ->assertSee('Sparepart terkait')
-            ->assertSee('Isi 1 jika Customer memilih paket barang + pemasangan');
+            ->assertSee('Tambah jasa pemasangan');
         $this->withSession($managerSession)->post(route('manager.service-catalogs.store'), [
             'code' => 'JASA-FILTER-AC-MAP',
             'name' => 'Jasa ganti filter AC mapping test',
@@ -1202,7 +1207,7 @@ class OperationsWorkspaceTest extends TestCase
         ]);
     }
 
-    public function test_every_seeded_spare_part_has_an_installation_price_for_customer_cashier_and_mechanic(): void
+    public function test_seeded_spare_parts_can_be_requested_from_customer_booking_without_a_long_catalog(): void
     {
         $this->seed(\Database\Seeders\CommonSparePartsSeeder::class);
         $this->seed(\Database\Seeders\CommonWorkshopServicesSeeder::class);
@@ -1225,11 +1230,10 @@ class OperationsWorkspaceTest extends TestCase
         ];
         $this->withSession($customerSession)->get('/workspace/booking')
             ->assertOk()
-            ->assertSee('KATALOG SPAREPART')
+            ->assertSee('Sparepart yang ingin diganti')
             ->assertSee('Filter oli mesin')
-            ->assertSee('Harga sparepart · Rp 50.000 / pcs')
-            ->assertSee('Jasa pemasangan · Ganti filter oli mesin · Rp 35.000')
-            ->assertSee('Total paket 1 item + pemasangan · Rp 85.000');
+            ->assertSee('Rp 50.000')
+            ->assertDontSee('KATALOG SPAREPART');
 
         $cashier = User::factory()->create(['role' => 'cashier']);
         $this->withSession([
@@ -1240,8 +1244,8 @@ class OperationsWorkspaceTest extends TestCase
             'user_name' => $cashier->name,
         ])->get('/workspace/booking')
             ->assertOk()
-            ->assertSee('Jasa Rp 35.000')
-            ->assertSee('Filter oli mesin Rp 50.000');
+            ->assertSee('Servis berkala ringan')
+            ->assertDontSee('Ganti filter oli mesin · Jasa Rp 35.000');
 
         $mechanic = User::factory()->create(['role' => 'mechanic']);
         $part = SparePart::where('sku', 'FILTER-OLI')->firstOrFail();
@@ -1335,7 +1339,7 @@ class OperationsWorkspaceTest extends TestCase
 
         $this->withSession($mechanicSession)->get('/workspace/jobs')
             ->assertOk()
-            ->assertSee('CATAT JASA PENGERJAAN')
+            ->assertSee('AJUKAN LAYANAN')
             ->assertSee('Servis injeksi test');
         $this->withSession($mechanicSession)->post(route('assignments.service-work-requests.store', $assignment), [
             'service_catalog_id' => $catalog->id,
@@ -1351,24 +1355,28 @@ class OperationsWorkspaceTest extends TestCase
             ->assertSessionHasErrors('inventory');
         $this->assertDatabaseHas('workshop_notifications', [
             'user_id' => $customer->id,
-            'type' => 'service_recorded',
+            'type' => 'service_approval',
         ]);
-        $this->withSession($mechanicSession)->post(route('assignments.status', $assignment), [
-            'status' => 'Sudah selesai',
-        ])->assertSessionHas('success');
-        $this->withSession([
+        $customerSession = [
             'role' => 'customer',
             'account_role' => 'customer',
             'user_id' => $customer->id,
             'user_email' => $customer->email,
-        ])->get('/workspace/tracking')
+        ];
+        $this->withSession($customerSession)->post(route('customer.service-work-requests.decision', $workRequest), [
+            'decision' => 'approve',
+        ])->assertSessionHas('success');
+        $this->withSession($mechanicSession)->post(route('assignments.status', $assignment), [
+            'status' => 'Sudah selesai',
+        ])->assertSessionHas('success');
+        $this->withSession($customerSession)->get('/workspace/tracking')
             ->assertOk()
             ->assertSee($diagnosis)
             ->assertSee('Jasa terkait Filter paket test · barang sudah disetujui terpisah')
-            ->assertSee('Dicatat Mekanik')
+            ->assertSee('Disetujui')
             ->assertDontSee('Setujui jasa & barang');
 
-        $this->assertSame('recorded', $workRequest->fresh()->status);
+        $this->assertSame('approved', $workRequest->fresh()->status);
         $this->assertSame($catalog->id, $booking->fresh()->service_catalog_id);
         $this->assertSame(5, $part->fresh()->stock);
 
@@ -1376,7 +1384,7 @@ class OperationsWorkspaceTest extends TestCase
         $part->update(['selling_price' => 99000]);
         $this->withSession($cashierSession)->get('/workspace/invoice')
             ->assertOk()
-            ->assertSee('Jasa dicatat Mekanik:')
+            ->assertSee('Jasa disetujui Customer:')
             ->assertSee('Rp 125.000')
             ->assertSee('Disetujui Customer · Filter paket test × 2')
             ->assertSee('Jasa terkait Filter paket test · barang sudah disetujui terpisah')
@@ -1418,7 +1426,7 @@ class OperationsWorkspaceTest extends TestCase
         ]);
     }
 
-    public function test_guest_customer_can_view_recorded_labor_without_approval(): void
+    public function test_guest_customer_must_approve_mechanic_labor_proposal(): void
     {
         $mechanic = User::factory()->create(['role' => 'mechanic']);
         $catalog = ServiceCatalog::create([
@@ -1461,11 +1469,15 @@ class OperationsWorkspaceTest extends TestCase
         $this->get($statusUrl)
             ->assertOk()
             ->assertSee('Busi aus dan perlu diganti.')
-            ->assertSee('Dicatat Mekanik')
-            ->assertSee('tidak memerlukan persetujuan tambahan')
-            ->assertDontSee('Setujui jasa & barang');
+            ->assertSee('Perlu ditinjau')
+            ->assertSee('Setujui layanan');
 
-        $this->assertSame('recorded', $workRequest->fresh()->status);
+        $approvalUrl = URL::temporarySignedRoute('booking.guest-service-work-requests.decision', now()->addDays(30), [
+            'booking' => $booking->booking_code,
+            'workRequest' => $workRequest->id,
+        ]);
+        $this->post($approvalUrl, ['decision' => 'approve'])->assertSessionHas('success');
+        $this->assertSame('approved', $workRequest->fresh()->status);
         $this->assertSame($catalog->id, $booking->fresh()->service_catalog_id);
     }
 
@@ -1539,7 +1551,7 @@ class OperationsWorkspaceTest extends TestCase
 
         $this->withSession($cashierSession)->get('/workspace/invoice')
             ->assertOk()
-            ->assertSee('Sparepart yang disetujui belum mencakup jasa pengerjaan.')
+            ->assertSee('Sparepart yang disetujui belum memiliki layanan.')
             ->assertSee('Jasa pengerjaan')
             ->assertSee('Menunggu usulan tarif Mekanik')
             ->assertSee('Disetujui Customer · Filter AC kabin × 1')
@@ -1579,7 +1591,15 @@ class OperationsWorkspaceTest extends TestCase
         ])->get('/workspace/tracking')
             ->assertOk()
             ->assertSee('Jasa terkait Filter AC kabin · barang sudah disetujui terpisah');
-        $this->assertSame('recorded', $workRequest->fresh()->status);
+        $this->withSession([
+            'role' => 'customer',
+            'account_role' => 'customer',
+            'user_id' => $customer->id,
+            'user_email' => $customer->email,
+        ])->post(route('customer.service-work-requests.decision', $workRequest), [
+            'decision' => 'approve',
+        ])->assertSessionHas('success');
+        $this->assertSame('approved', $workRequest->fresh()->status);
 
         $this->withSession($cashierSession)->post(route('invoices.store'), [
             'service_booking_id' => $booking->id,
@@ -2383,6 +2403,46 @@ class OperationsWorkspaceTest extends TestCase
             ->assertOk();
 
         $this->assertDatabaseHas('service_bookings', ['id' => $booking->id, 'status' => 'Menunggu persetujuan kasir']);
+    }
+
+    public function test_customer_can_book_a_service_and_sparepart_request_together(): void
+    {
+        $customer = User::factory()->create(['role' => 'customer']);
+        $part = SparePart::create([
+            'sku' => 'BOOKING-PART-REQUEST',
+            'name' => 'Sparepart permintaan booking',
+            'unit' => 'pcs',
+            'purchase_price' => 30000,
+            'selling_price' => 50000,
+            'stock' => 3,
+            'minimum_stock' => 1,
+        ]);
+        $service = ServiceCatalog::create([
+            'code' => 'BOOKING-SERVICE-REQUEST',
+            'name' => 'Servis booking pilihan',
+            'labor_price' => 125000,
+            'spare_part_quantity' => 0,
+            'is_active' => true,
+        ]);
+
+        $this->withSession([
+            'role' => 'customer',
+            'account_role' => 'customer',
+            'user_id' => $customer->id,
+            'user_email' => $customer->email,
+        ])->post(route('booking.store'), [
+            'date' => now()->addDay()->toDateString(),
+            'time' => '10:00',
+            'service_catalog_id' => $service->id,
+            'spare_part_ids' => [$part->id],
+            'pickup' => 'self',
+            'complaint' => 'Mohon periksa servis dan sparepart ini.',
+        ])->assertRedirect(route('workspace.section', 'tracking'));
+
+        $booking = ServiceBooking::query()->latest('id')->firstOrFail();
+        $this->assertSame($service->id, $booking->service_catalog_id);
+        $this->assertSame([$part->id], $booking->requested_spare_part_ids);
+        $this->assertSame('Servis booking pilihan', $booking->service);
     }
 
     public function test_public_landing_page_and_slot_capacity_are_available(): void

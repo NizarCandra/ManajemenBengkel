@@ -28,6 +28,16 @@
             ->where('method', '!=', 'demo')
             ->sum('amount');
         $remaining = max(0, (float) $invoice->grand_total - (float) $invoice->paid_total);
+        $laborLabel = $booking->serviceCatalog?->spare_part_id
+            ? 'Jasa pemasangan sparepart'
+            : 'Jasa layanan servis';
+        $subtotalBeforeDiscount = (float) $invoice->labor_total + (float) $invoice->parts_total + (float) $invoice->pickup_delivery_fee;
+        $discountType = $invoice->discount_type;
+        $discountValue = $invoice->discount_value;
+        if (! $discountType && $invoice->discount_total > 0 && $subtotalBeforeDiscount > 0) {
+            $discountType = 'percent';
+            $discountValue = round(((float) $invoice->discount_total / $subtotalBeforeDiscount) * 100, 2);
+        }
     @endphp
 
     <section class="ops-grid two customer-invoice-grid">
@@ -59,9 +69,26 @@
 
         <article class="ops-card customer-invoice-detail">
             <span class="kicker">RINCIAN TAGIHAN</span>
-            <p><span>Biaya jasa</span><b>Rp {{ number_format($invoice->labor_total, 0, ',', '.') }}</b></p>
-            <p><span>Sparepart</span><b>Rp {{ number_format($invoice->parts_total, 0, ',', '.') }}</b></p>
-            <p><span>Antar jemput</span><b>Rp {{ number_format($invoice->pickup_delivery_fee, 0, ',', '.') }}</b></p>
+            <p><span>{{ $laborLabel }}</span><b>Rp {{ number_format($invoice->labor_total, 0, ',', '.') }}</b></p>
+            @if($invoice->parts_total > 0)
+                <p><span>Sparepart</span><b>Rp {{ number_format($invoice->parts_total, 0, ',', '.') }}</b></p>
+            @endif
+            @if($invoice->pickup_delivery_fee > 0)
+                <p><span>Antar jemput</span><b>Rp {{ number_format($invoice->pickup_delivery_fee, 0, ',', '.') }}</b></p>
+            @endif
+            @if($invoice->discount_total > 0)
+                <p class="discount">
+                    <span>
+                        Diskon promo
+                        @if($discountType === 'percent')
+                            ({{ rtrim(rtrim(number_format((float) $discountValue, 2, ',', '.'), '0'), ',') }}%)
+                        @elseif($discountType === 'fixed')
+                            (potongan nominal)
+                        @endif
+                    </span>
+                    <b>− Rp {{ number_format($invoice->discount_total, 0, ',', '.') }}</b>
+                </p>
+            @endif
             <p class="total"><span>Total</span><b>Rp {{ number_format($invoice->grand_total, 0, ',', '.') }}</b></p>
             <p><span>Dibayar sungguhan</span><b>Rp {{ number_format($realPaidTotal, 0, ',', '.') }}</b></p>
 

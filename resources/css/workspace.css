@@ -39,6 +39,23 @@
     text-align: right;
 }
 
+.customer-booking-requested-parts {
+    display: grid;
+    gap: 4px;
+    margin-top: 14px;
+    padding: 10px;
+    border-left: 3px solid var(--ops-teal);
+    border-radius: 0 8px 8px 0;
+    background: var(--ops-teal-soft);
+    color: var(--ops-ink);
+    font-size: 12px;
+}
+
+.customer-booking-requested-parts small {
+    color: var(--ops-muted);
+    line-height: 1.45;
+}
+
 .booking-form {
     gap: 0;
 }
@@ -94,6 +111,20 @@
     font-size: 10px;
 }
 
+.booking-step h3 small {
+    color: var(--ops-muted);
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.booking-step-help {
+    max-width: 680px;
+    margin: -4px 0 14px;
+    color: var(--ops-muted);
+    font-size: 12px;
+    line-height: 1.55;
+}
+
 .booking-step label + label {
     margin-top: 13px;
 }
@@ -135,6 +166,98 @@
 }
 
 .booking-form .pickup-fields.hidden {
+    display: none;
+}
+
+.booking-part-selector {
+    display: grid;
+    gap: 8px;
+    margin-top: 14px;
+    padding: 12px;
+    border: 1px solid var(--ops-line);
+    border-radius: 10px;
+    background: var(--ops-canvas);
+}
+
+.booking-part-selector summary {
+    color: var(--ops-ink);
+    cursor: pointer;
+    font-weight: 750;
+}
+
+.booking-part-selector summary small,
+.booking-part-selector p,
+.booking-part-choice small {
+    color: var(--ops-muted);
+    font-size: 11px;
+    font-weight: 500;
+}
+
+.booking-part-selector p {
+    margin: 0;
+    line-height: 1.5;
+}
+
+.booking-part-search {
+    display: grid;
+    grid-template-columns: 105px minmax(0, 1fr);
+    align-items: center;
+    gap: 10px;
+    margin: 2px 0 0;
+    color: var(--ops-muted);
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.booking-part-search input {
+    min-height: 36px;
+    padding: 7px 10px;
+}
+
+.booking-part-options {
+    display: grid;
+    grid-template-columns: 1fr;
+    max-height: 220px;
+    overflow: auto;
+    border-top: 1px solid var(--ops-line);
+    border-bottom: 1px solid var(--ops-line);
+}
+
+.booking-part-choice {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    margin: 0;
+    padding: 9px 4px;
+    border: 0;
+    border-bottom: 1px solid var(--ops-line);
+    color: var(--ops-ink);
+    font-size: 12px;
+    font-weight: 650;
+}
+
+.booking-part-choice:last-child {
+    border-bottom: 0;
+}
+
+.booking-part-choice input {
+    width: auto;
+    margin: 0;
+}
+
+.booking-part-choice span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.booking-part-choice > small {
+    white-space: nowrap;
+}
+
+.booking-part-empty.hidden {
     display: none;
 }
 
@@ -256,6 +379,37 @@
     font-size: 10px;
 }
 
+.customer-pickup-hint {
+    color: var(--ops-teal) !important;
+    font-weight: 700;
+}
+
+.customer-pickup-ready {
+    display: grid;
+    gap: 8px;
+    margin: 0 0 14px;
+    padding: 14px;
+    border: 1px solid #88c9c0;
+    border-radius: 10px;
+    background: var(--ops-teal-soft);
+}
+
+.customer-pickup-ready h3,
+.customer-pickup-ready p {
+    margin: 0;
+}
+
+.customer-pickup-ready h3 { color: var(--ops-ink); font-size: 15px; }
+.customer-pickup-ready p,.customer-picked-state { color: var(--ops-muted); font-size: 12px; line-height: 1.5; }
+.customer-pickup-ready .ops-secondary { justify-self: start; }
+
+.customer-picked-state {
+    margin: 0 0 14px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--ops-canvas);
+}
+
 .customer-tracking-booking {
     margin-bottom: 20px;
     padding: 18px;
@@ -362,6 +516,21 @@
     border-top: 1px solid var(--ops-line);
     color: var(--ops-ink);
     font-weight: 800;
+}
+
+.customer-invoice-detail > p.discount,
+.customer-invoice-detail > p.discount b {
+    color: var(--ops-teal);
+}
+
+.customer-invoice-detail > p.discount b {
+    font-weight: 800;
+}
+
+.payment-discount {
+    color: var(--ops-teal) !important;
+    font-size: 11px !important;
+    font-weight: 700;
 }
 
 .customer-invoice-detail .inline-warning {
@@ -1711,6 +1880,15 @@
         grid-template-columns: 1fr;
     }
 
+    .booking-part-options {
+        grid-template-columns: 1fr;
+    }
+
+    .booking-part-search {
+        grid-template-columns: 1fr;
+        gap: 4px;
+    }
+
     .booking-submit,
     .customer-section-heading,
     .customer-booking-card-heading {
@@ -2043,6 +2221,43 @@
     gap: 12px;
 }
 
+.manager-page-card {
+    width: 100%;
+    margin-bottom: 16px;
+}
+
+.manager-catalog-form {
+    max-width: none;
+}
+
+.manager-catalog-form > label {
+    max-width: none;
+}
+
+.manager-catalog-form .ops-primary {
+    width: 100%;
+}
+
+.manager-pricing-block {
+    display: grid;
+    align-content: start;
+    gap: 12px;
+    min-width: 0;
+    margin: 0;
+    padding: 14px;
+    border: 1px solid var(--ops-line);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--ops-card) 92%, var(--ops-teal-soft));
+}
+
+.manager-field-title {
+    color: var(--ops-teal);
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+}
+
 .manager-stock-create-fields label,
 .manager-stock-extra-fields label,
 .manager-restock-form label,
@@ -2177,9 +2392,9 @@
 
 .manager-pricing-fields {
     display: grid;
-    grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr);
+    grid-template-columns: minmax(190px, .8fr) minmax(0, 1.2fr);
     align-items: start;
-    gap: 18px;
+    gap: 14px;
 }
 
 .manager-pricing-fields label small,
@@ -2191,12 +2406,7 @@
 }
 
 .manager-promo-control {
-    display: grid;
-    gap: 12px;
-    padding: 14px;
-    border: 1px solid var(--ops-line);
-    border-radius: 10px;
-    background: #f8fbfa;
+    background: color-mix(in srgb, var(--ops-card) 88%, var(--ops-teal-soft));
 }
 
 .manager-discount-input {
@@ -2220,16 +2430,59 @@
     margin: 0;
 }
 
+.manager-promo-status {
+    margin: 0;
+    color: var(--ops-teal);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.45;
+}
+
+.manager-form-note {
+    margin: 0;
+    color: var(--ops-muted);
+    font-size: 11px;
+    line-height: 1.5;
+}
+
 .service-list {
     display: grid;
 }
 
-.service-item {
+.service-management {
+    gap: 16px;
+}
+
+.manager-section-heading {
     display: flex;
-    align-items: center;
+    align-items: end;
     justify-content: space-between;
-    gap: 14px;
-    padding: 13px 0;
+    gap: 18px;
+    padding-bottom: 2px;
+}
+
+.manager-section-heading h2 {
+    margin: 0;
+}
+
+.manager-section-heading .kicker {
+    margin-bottom: 5px;
+}
+
+.manager-section-heading > small {
+    max-width: 360px;
+    color: var(--ops-muted);
+    font-size: 11px;
+    line-height: 1.45;
+    text-align: right;
+}
+
+.service-item {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 24px;
+    padding: 17px 0;
     border-bottom: 1px solid var(--ops-line);
 }
 
@@ -2240,7 +2493,7 @@
 .service-item h3 {
     margin: 0;
     color: var(--ops-ink);
-    font-size: 12px;
+    font-size: 13px;
 }
 
 .service-item p {
@@ -2248,20 +2501,33 @@
     font-size: 10px;
 }
 
+.service-item-details {
+    min-width: 0;
+}
+
 .service-price-form {
-    display: flex;
+    display: grid;
+    grid-template-columns: auto minmax(118px, 1fr) auto;
     align-items: center;
     gap: 7px;
 }
 
 .service-item-actions {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(310px, 1fr) auto;
     align-items: center;
-    gap: 9px;
+    gap: 10px;
+    min-width: 0;
 }
 
 .service-price-form input {
-    width: 130px;
+    width: 138px;
+}
+
+.service-price-prefix {
+    color: var(--ops-muted);
+    font-size: 12px;
+    font-weight: 750;
 }
 
 .ops-card button.account-action.account-unblock,
@@ -2304,7 +2570,7 @@
 }
 
 [data-theme='dark'] .inventory-item,
-[data-theme='dark'] .manager-promo-control {
+[data-theme='dark'] .manager-pricing-block {
     border-color: #385154;
     background: #17292b;
 }
@@ -2354,6 +2620,27 @@
         grid-column: 1 / -1;
         justify-self: start;
     }
+
+    .manager-section-heading {
+        align-items: flex-start;
+        flex-direction: column;
+        gap: 6px;
+    }
+
+    .manager-section-heading > small {
+        max-width: none;
+        text-align: left;
+    }
+
+    .service-item {
+        grid-template-columns: 1fr;
+        align-items: start;
+    }
+
+    .service-item-actions {
+        grid-template-columns: minmax(0, 1fr) auto;
+        width: 100%;
+    }
 }
 
 @media (max-width: 550px) {
@@ -2370,14 +2657,8 @@
         text-align: right;
     }
 
-    .service-item {
-        align-items: flex-start;
-        flex-direction: column;
-    }
-
     .service-item-actions {
-        width: 100%;
-        flex-wrap: wrap;
+        grid-template-columns: 1fr;
     }
 
     .service-price-form {
@@ -2387,6 +2668,11 @@
     .service-price-form input {
         width: 100%;
         min-width: 0;
+    }
+
+    .service-delete-form,
+    .service-delete-form .ops-danger {
+        width: 100%;
     }
 }
 

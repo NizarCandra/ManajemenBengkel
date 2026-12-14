@@ -60,6 +60,24 @@
                 <span>Lihat foto keluhan</span>
             </a>
         @endif
+        @php
+            $requestedBookingParts = $spareParts->whereIn('id', $booking->requested_spare_part_ids ?? []);
+        @endphp
+        @if($requestedBookingParts->isNotEmpty())
+            <section class="mechanic-part-requests">
+                <span class="kicker">PERMINTAAN AWAL CUSTOMER</span>
+                <p>Customer ingin memeriksa/ganti item berikut. Ini belum disetujui dan belum masuk tagihan.</p>
+                @foreach($requestedBookingParts as $part)
+                    <div class="mechanic-part-request">
+                        <div>
+                            <strong>{{ $part->name }}</strong>
+                            <small>Harga saat ini Rp {{ number_format($part->selling_price, 0, ',', '.') }} / {{ $part->unit }}</small>
+                        </div>
+                        <span class="status waiting">Perlu pemeriksaan</span>
+                    </div>
+                @endforeach
+            </section>
+        @endif
         <p class="mechanic-next-instruction">{{ $description }}</p>
         @if($booking->partRequests->isNotEmpty())
             <section class="mechanic-part-requests">
@@ -102,11 +120,11 @@
         @if(in_array($booking->status, ['Sedang dikerjakan', 'Sudah selesai'], true) && ! $booking->invoice)
             @if($serviceWorkRequired && $pendingServiceWorkRequests->isEmpty())
                 <section class="mechanic-part-request-form">
-                    <span class="kicker">CATAT JASA PENGERJAAN</span>
+                    <span class="kicker">AJUKAN LAYANAN</span>
                     @if($booking->status === 'Sudah selesai')
-                        <p>Pekerjaan sudah ditandai selesai, tetapi invoice belum terbit. Catat tarif pemasangan dari katalog Manager untuk sparepart yang sudah disetujui.</p>
+                        <p>Pekerjaan sudah ditandai selesai, tetapi invoice belum terbit. Ajukan tarif jasa kepada Customer sebelum invoice dibuat.</p>
                     @else
-                        <p>Pilih tarif jasa dari katalog Manager yang sesuai dengan sparepart yang disetujui. Jasa pemasangan dicatat ke invoice tanpa persetujuan terpisah; sparepart baru tetap perlu persetujuan Customer.</p>
+                        <p>Pilih layanan dari katalog Manager berdasarkan hasil pemeriksaan. Customer akan menerima notifikasi dan harus menyetujui harga jasa terlebih dahulu.</p>
                     @endif
                     @if($serviceCatalogChoices->isNotEmpty())
                         <form method="post" action="{{ route('assignments.service-work-requests.store', $assignment) }}">
@@ -137,7 +155,7 @@
                             </label>
                             @error('service_catalog_id')<small class="form-error">{{ $message }}</small>@enderror
                             @error('diagnosis')<small class="form-error">{{ $message }}</small>@enderror
-                            <button class="ops-secondary" type="submit">Catat jasa pengerjaan</button>
+                            <button class="ops-secondary" type="submit">Kirim usulan layanan</button>
                         </form>
                     @else
                         @if($approvedPartIds->isNotEmpty())

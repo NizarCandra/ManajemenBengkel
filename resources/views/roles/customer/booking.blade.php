@@ -3,7 +3,7 @@
     <div>
         <span>BOOKING SERVIS</span>
         <h2>Buat jadwal servis kendaraan.</h2>
-        <p>Pilih waktu, ceritakan keluhan, lalu tentukan cara kendaraan datang ke bengkel.</p>
+        <p>Pilih jadwal terlebih dahulu. Detail layanan dan keluhan boleh dikosongkan untuk diperiksa Mekanik.</p>
     </div>
 </section>
 
@@ -21,7 +21,7 @@
          aria-live="polite"></div>
 
     <section class="booking-step">
-        <h3><span>01</span> Jadwal dan layanan</h3>
+        <h3><span>01</span> Pilih jadwal</h3>
         <div class="form-row">
             <label>
                 Tanggal servis
@@ -51,11 +51,16 @@
             </label>
         </div>
 
+    </section>
+
+    <section class="booking-step">
+        <h3><span>02</span> Kebutuhan awal <small>(opsional)</small></h3>
+        <p class="booking-step-help">Pilih layanan atau sparepart hanya jika sudah tahu. Anda boleh mengosongkan keduanya; Mekanik akan memeriksa kendaraan lalu mengirim pilihan dan harga untuk persetujuan Anda.</p>
         <label>
             Jenis layanan <small>(opsional)</small>
             <select name="service_catalog_id">
-                <option value="">Belum yakin — konsultasikan keluhan saya</option>
-                @foreach($serviceCatalogs->where('is_active', true) as $catalog)
+                <option value="">Belum tahu — periksa dulu oleh Mekanik</option>
+                @foreach($serviceCatalogs->where('is_active', true)->whereNull('spare_part_id') as $catalog)
                     @php
                         $available = ! $catalog->spare_part_id ||
                             ($catalog->sparePart &&
@@ -75,15 +80,36 @@
                     </option>
                 @endforeach
             </select>
-            <small>Jika memilih layanan paket, sparepart dan biaya pasangnya ikut dipilih. Jika belum yakin, biarkan kosong; Mekanik akan meminta persetujuan sparepart setelah pemeriksaan.</small>
+            <small>Memilih layanan tidak menghalangi Anda memilih sparepart, dan sebaliknya.</small>
         </label>
+
+        <details class="booking-part-selector">
+            <summary>Sparepart yang ingin diganti <small>(opsional)</small></summary>
+            <p>Pilih bila Anda sudah tahu barang yang ingin diperiksa. Ini hanya permintaan awal, bukan tagihan.</p>
+            <label class="booking-part-search">
+                <span>Cari sparepart</span>
+                <input type="search" placeholder="Contoh: oli, kampas rem" data-sparepart-search>
+            </label>
+            <div class="booking-part-options" data-sparepart-options>
+                @forelse($spareParts->where('stock', '>', 0)->sortBy('name') as $part)
+                    <label class="booking-part-choice" data-sparepart-name="{{ \Illuminate\Support\Str::lower($part->name) }}">
+                        <input type="checkbox" name="spare_part_ids[]" value="{{ $part->id }}" @checked(in_array($part->id, array_map('intval', (array) old('spare_part_ids', [])), true))>
+                        <span>{{ $part->name }}</span>
+                        <small>Rp {{ number_format($part->selling_price, 0, ',', '.') }}</small>
+                    </label>
+                @empty
+                    <small>Belum ada sparepart tersedia.</small>
+                @endforelse
+            </div>
+            <small class="booking-part-empty hidden" data-sparepart-empty>Sparepart tidak ditemukan.</small>
+        </details>
     </section>
 
     <section class="booking-step">
-        <h3><span>02</span> Keluhan kendaraan</h3>
+        <h3><span>03</span> Keterangan kendaraan <small>(opsional)</small></h3>
         <label>
-            Ceritakan keluhan <small>Minimal 5 karakter</small>
-            <textarea name="complaint" rows="3" minlength="5" maxlength="1000" required placeholder="Contoh: rem berbunyi saat diinjak.">{{ old('complaint') }}</textarea>
+            Keluhan atau permintaan khusus <small>(opsional)</small>
+            <textarea name="complaint" rows="3" maxlength="1000" placeholder="Contoh: rem berbunyi saat diinjak. Boleh dikosongkan jika ingin pemeriksaan umum.">{{ old('complaint') }}</textarea>
         </label>
         <label>
             Foto keluhan <small>(opsional, maksimal 4 MB)</small>
@@ -92,7 +118,7 @@
     </section>
 
     <fieldset class="booking-step booking-arrival-step">
-        <legend><span>03</span> Cara kendaraan datang</legend>
+        <legend><span>04</span> Cara kendaraan datang</legend>
         <div class="booking-arrival-options">
             <label class="radio {{ old('pickup', 'self') === 'self' ? 'selected' : '' }}">
                 <input type="radio" name="pickup" value="self" @checked(old('pickup', 'self') === 'self') data-pickup-choice>
@@ -126,7 +152,8 @@
         </div>
     </fieldset>
 
-    <section class="ops-card customer-part-requests">
+    {{-- Katalog panjang dihapus dari halaman booking; pemilihan dilakukan di langkah 01. --}}
+    {{--
         <div>
             <span class="kicker">KATALOG SPAREPART</span>
             <h3>Harga barang dan jasa pemasangannya</h3>
@@ -155,10 +182,10 @@
         @empty
             <p class="inline-warning">Belum ada sparepart di katalog bengkel.</p>
         @endforelse
-    </section>
+    --}}
 
     <div class="booking-submit">
-        <p>Booking menunggu konfirmasi bengkel. Biaya final disampaikan setelah kendaraan diperiksa.</p>
+        <p>Setelah Kasir menyetujui booking, Mekanik memeriksa kendaraan lalu mengirim usulan layanan atau sparepart beserta harga untuk Anda setujui. Tidak ada biaya tambahan tanpa persetujuan.</p>
         <button class="ops-primary" type="submit">Kirim booking</button>
     </div>
 </form>
@@ -178,6 +205,9 @@ document.addEventListener('DOMContentLoaded', function () {
 
     const pickupChoices = form.querySelectorAll('[data-pickup-choice]');
     const pickupFields = form.querySelector('[data-pickup-fields]');
+    const sparePartSearch = form.querySelector('[data-sparepart-search]');
+    const sparePartChoices = form.querySelectorAll('[data-sparepart-name]');
+    const sparePartEmpty = form.querySelector('[data-sparepart-empty]');
 
     let currentRequest = null;
     let requestNumber = 0;
@@ -391,6 +421,23 @@ document.addEventListener('DOMContentLoaded', function () {
     pickupChoices.forEach(function (choice) {
         choice.addEventListener('change', updatePickupFields);
     });
+
+    if (sparePartSearch) {
+        sparePartSearch.addEventListener('input', function () {
+            const query = sparePartSearch.value.trim().toLocaleLowerCase('id-ID');
+            let visible = 0;
+
+            sparePartChoices.forEach(function (choice) {
+                const matches = !query || choice.dataset.sparepartName.includes(query);
+                choice.hidden = !matches;
+                visible += matches ? 1 : 0;
+            });
+
+            if (sparePartEmpty) {
+                sparePartEmpty.classList.toggle('hidden', visible !== 0);
+            }
+        });
+    }
 
     updatePickupFields();
 

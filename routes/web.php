@@ -28,7 +28,7 @@ use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 $sections = [
-    'manager' => ['dashboard', 'inventory', 'accounts', 'pricing', 'payment-settings', 'notifications'],
+    'manager' => ['dashboard', 'inventory', 'accounts', 'services', 'installation-labor', 'pricing', 'payment-settings', 'notifications'],
     'cashier' => ['dashboard', 'booking', 'assignment', 'invoice', 'payments', 'transactions', 'reports', 'receipt', 'notifications'],
     'mechanic' => ['dashboard', 'jobs', 'pickup', 'service', 'delivery', 'history', 'notifications'],
     'customer' => ['dashboard', 'booking', 'tracking', 'invoice', 'history', 'notifications'],
@@ -375,7 +375,7 @@ $workspace = function (string $section) use ($workspaceContext, $liveDataVersion
         ->latest()
         ->get();
     $mechanics = User::query()->where('role', 'mechanic')->orderBy('name')->get();
-    $invoices = Invoice::query()->with(['booking.user', 'payments', 'items.sparePart'])->latest()->get();
+    $invoices = Invoice::query()->with(['booking.user', 'booking.serviceCatalog', 'payments', 'items.sparePart'])->latest()->get();
     $spareParts = SparePart::query()->orderBy('stock')->get();
     $serviceCatalogs = ServiceCatalog::query()->with('sparePart')->orderBy('name')->get();
     $pricingRule = WorkshopPricingRule::query()->where('is_active', true)->latest()->first()
@@ -651,7 +651,9 @@ Route::post('/booking', function (Request $request) use ($assertServiceSlotAvail
         'date' => ['required', 'date', 'after_or_equal:today'],
         'time' => ['required', 'date_format:H:i'],
         'service_catalog_id' => ['nullable', 'exists:service_catalogs,id'],
-        'complaint' => ['required', 'string', 'min:5', 'max:1000'],
+        'spare_part_ids' => ['nullable', 'array'],
+        'spare_part_ids.*' => ['integer', 'distinct', 'exists:spare_parts,id'],
+        'complaint' => ['nullable', 'string', 'max:1000'],
         'pickup' => ['required', 'in:self,pickup'],
         'address' => ['nullable', 'required_if:pickup,pickup', 'string', 'max:1000'],
         'pickup_time' => ['nullable', 'required_if:pickup,pickup', 'date_format:H:i'],
@@ -664,6 +666,16 @@ Route::post('/booking', function (Request $request) use ($assertServiceSlotAvail
     if ($serviceCatalog?->spare_part_id && (! $serviceCatalog->sparePart || $serviceCatalog->sparePart->stock < $serviceCatalog->spare_part_quantity)) {
         throw ValidationException::withMessages(['service_catalog_id' => 'Sparepart untuk layanan ini sedang tidak tersedia. Pilih layanan lain.']);
     }
+    $requestedPartIds = collect($data['spare_part_ids'] ?? [])
+        ->map(fn ($id) => (int) $id)
+        ->unique()
+        ->values();
+    if ($requestedPartIds->isNotEmpty() && SparePart::query()
+        ->whereIn('id', $requestedPartIds)
+        ->where('stock', '>', 0)
+        ->count() !== $requestedPartIds->count()) {
+        throw ValidationException::withMessages(['spare_part_ids' => 'Salah satu sparepart yang dipilih sudah tidak tersedia. Silakan pilih ulang.']);
+    }
     $assertServiceSlotAvailable($data['date'], $data['time']);
     $assertPickupBeforeService($data);
 
@@ -675,10 +687,13 @@ Route::post('/booking', function (Request $request) use ($assertServiceSlotAvail
         'customer_phone' => $data['customer_phone'] ?? null,
         'customer_email' => $data['customer_email'] ?? $user->email,
         'service_catalog_id' => $serviceCatalog?->id,
+        'requested_spare_part_ids' => $requestedPartIds->all(),
         'service_date' => $data['date'],
         'service_time' => $data['time'],
-        'service' => $serviceCatalog?->name ?? ($data['service'] ?? 'Servis sesuai keluhan'),
-        'complaint' => $data['complaint'],
+        'service' => $serviceCatalog?->name ?? ($requestedPartIds->isNotEmpty() ? 'Permintaan sparepart' : ($data['service'] ?? 'Servis sesuai keluhan')),
+        'complaint' => filled($data['complaint'] ?? null)
+            ? $data['complaint']
+            : 'Belum ada keluhan; perlu pemeriksaan Mekanik.',
         'pickup_type' => $data['pickup'],
         'pickup_address' => $data['address'] ?? null,
         'pickup_time' => $data['pickup_time'] ?? null,
@@ -706,7 +721,7 @@ Route::post('/cashier/bookings/offline', function (Request $request) use ($asser
         'service_date' => ['required', 'date', 'after_or_equal:today'],
         'service_time' => ['required', 'date_format:H:i'],
         'service_catalog_id' => ['nullable', 'exists:service_catalogs,id'],
-        'complaint' => ['required', 'string', 'min:5', 'max:1000'],
+        'complaint' => ['nullable', 'string', 'max:1000'],
         'pickup_type' => ['required', Rule::in(['self', 'pickup'])],
         'pickup_address' => ['nullable', 'required_if:pickup_type,pickup', 'string', 'max:1000'],
         'pickup_time' => ['nullable', 'required_if:pickup_type,pickup', 'date_format:H:i'],
@@ -738,7 +753,9 @@ Route::post('/cashier/bookings/offline', function (Request $request) use ($asser
         'service_date' => $data['service_date'],
         'service_time' => $data['service_time'],
         'service' => $serviceCatalog?->name ?? 'Servis sesuai keluhan',
-        'complaint' => $data['complaint'],
+        'complaint' => filled($data['complaint'] ?? null)
+            ? $data['complaint']
+            : 'Belum ada keluhan; perlu pemeriksaan Mekanik.',
         'pickup_type' => $data['pickup_type'],
         'pickup_address' => $data['pickup_address'] ?? null,
         'pickup_time' => $data['pickup_time'] ?? null,
@@ -786,6 +803,14 @@ Route::post('/cashier/bookings/{booking}/approve', function (ServiceBooking $boo
     $cashierId = User::where('email', session('user_email'))->value('id');
     ServiceProgress::create(['service_booking_id' => $booking->id, 'updated_by' => $cashierId, 'status' => $booking->status, 'note' => 'Booking disetujui Kasir; data dan pilihan layanan Customer dipertahankan.', 'progress_percent' => 0]);
     if ($booking->user_id) {
+        if ($mechanic) {
+            WorkshopNotification::create([
+                'user_id' => $booking->user_id,
+                'type' => 'mechanic_assigned',
+                'title' => 'Mekanik sudah ditugaskan',
+                'body' => 'Mekanik untuk booking '.$booking->booking_code.': '.$mechanic->name,
+            ]);
+        }
         WorkshopNotification::create(['user_id' => $booking->user_id, 'type' => 'booking_approved', 'title' => 'Booking disetujui Kasir', 'body' => $booking->booking_code.' · '.($booking->pickup_type === 'pickup' ? 'Antar jemput' : 'Datang sendiri')]);
     }
     if ($mechanic) {
@@ -823,6 +848,15 @@ Route::post('/assignments', function (Request $request) use ($assertActiveWorksp
     ServiceProgress::create(['service_booking_id' => $booking->id, 'updated_by' => session('user_id'), 'status' => $status, 'note' => 'Ditugaskan Kasir ke '.$mechanic->name, 'progress_percent' => 0]);
     WorkshopNotification::create(['user_id' => $mechanic->id, 'type' => 'job_assigned', 'title' => 'Penugasan baru dari Kasir', 'body' => $booking->booking_code.' · '.$booking->customer_display_name]);
 
+    if ($booking->user_id) {
+        WorkshopNotification::create([
+            'user_id' => $booking->user_id,
+            'type' => 'mechanic_assigned',
+            'title' => 'Mekanik sudah ditugaskan',
+            'body' => 'Mekanik untuk booking '.$booking->booking_code.': '.$mechanic->name,
+        ]);
+    }
+
     return redirect()->route('workspace.section', 'booking')->with('success', "{$booking->booking_code} ditugaskan ke {$mechanic->name}; job masuk ke akun Mekanik.");
 })->name('assignments.store');
 
@@ -859,12 +893,39 @@ Route::post('/manager/service-catalogs', function (Request $request) use ($asser
     $assertActiveWorkspaceUser();
     abort_unless(session('account_role', session('role')) === 'manager', 403);
     $data = $request->validate([
+        'catalog_type' => ['nullable', Rule::in(['service', 'installation'])],
         'code' => ['nullable', 'string', 'max:40', 'unique:service_catalogs,code'],
-        'name' => ['required', 'string', 'max:255'],
+        'name' => ['nullable', 'string', 'max:255'],
         'labor_price' => ['required', 'numeric', 'min:0'],
         'spare_part_id' => ['nullable', 'exists:spare_parts,id'],
         'spare_part_quantity' => ['nullable', 'integer', 'min:0'],
     ]);
+    $catalogType = $data['catalog_type'] ?? null;
+    unset($data['catalog_type']);
+
+    if ($catalogType === 'service') {
+        if (blank($data['name'] ?? null)) {
+            throw ValidationException::withMessages(['name' => 'Nama layanan wajib diisi.']);
+        }
+        $data['spare_part_id'] = null;
+        $data['spare_part_quantity'] = 0;
+    }
+
+    if ($catalogType === 'installation') {
+        if (empty($data['spare_part_id'])) {
+            throw ValidationException::withMessages(['spare_part_id' => 'Pilih sparepart untuk jasa pemasangan.']);
+        }
+        $part = SparePart::findOrFail($data['spare_part_id']);
+        if (ServiceCatalog::where('spare_part_id', $part->id)->exists()) {
+            throw ValidationException::withMessages(['spare_part_id' => 'Jasa pemasangan untuk '.$part->name.' sudah ada. Ubah tarifnya pada daftar jasa pemasangan.']);
+        }
+        $data['name'] = 'Pemasangan '.$part->name;
+        $data['spare_part_quantity'] = 0;
+    }
+
+    if (blank($data['name'] ?? null)) {
+        throw ValidationException::withMessages(['name' => 'Nama layanan wajib diisi.']);
+    }
     if (empty($data['code'])) {
         $baseCode = Str::upper(Str::slug($data['name'], '-')) ?: 'JASA';
         $baseCode = Str::limit($baseCode, 34, '');
@@ -884,7 +945,9 @@ Route::post('/manager/service-catalogs', function (Request $request) use ($asser
     }
     ServiceCatalog::create(array_merge($data, ['spare_part_quantity' => $data['spare_part_quantity'] ?? 0, 'is_active' => true]));
 
-    return back()->with('success', 'Layanan dan harga berhasil ditetapkan.');
+    return back()->with('success', $catalogType === 'installation'
+        ? 'Jasa pemasangan berhasil ditetapkan.'
+        : 'Layanan servis berhasil ditetapkan.');
 })->name('manager.service-catalogs.store');
 
 Route::post('/manager/service-catalogs/{serviceCatalog}/price', function (Request $request, ServiceCatalog $serviceCatalog) use ($assertActiveWorkspaceUser) {
@@ -1220,20 +1283,20 @@ Route::post('/assignments/{assignment}/service-work-requests', function (Request
             'part_name' => $part?->name,
             'quantity' => 0,
             'unit_price' => 0,
-            'status' => 'recorded',
+            'status' => 'pending',
         ]);
     });
 
     if ($booking->user_id) {
         WorkshopNotification::create([
             'user_id' => $booking->user_id,
-            'type' => 'service_recorded',
-            'title' => 'Jasa pengerjaan dicatat',
+            'type' => 'service_approval',
+            'title' => 'Persetujuan layanan diperlukan',
             'body' => $booking->booking_code.' · '.$workRequest->service_name.' · Jasa Rp '.number_format((float) $workRequest->labor_price, 0, ',', '.').($workRequest->part_name ? ' · untuk '.$workRequest->part_name : ''),
         ]);
     }
 
-    return back()->with('success', 'Jasa pengerjaan dicatat dari katalog Manager dan akan masuk ke invoice.');
+    return back()->with('success', 'Usulan jasa dikirim kepada Customer untuk disetujui.');
 })->name('assignments.service-work-requests.store');
 
 Route::post('/assignments/{assignment}/part-requests', function (Request $request, ServiceAssignment $assignment) use ($assertActiveWorkspaceUser) {
@@ -1527,6 +1590,8 @@ Route::post('/invoices', function (Request $request) use ($assertActiveWorkspace
             'parts_total' => $partsTotal,
             'pickup_delivery_fee' => $pickupFee,
             'discount_total' => $discount,
+            'discount_type' => $pricingRule->discount_type,
+            'discount_value' => $pricingRule->discount_value,
             'grand_total' => max(0, $subtotal - $discount),
             'status' => 'unpaid',
             'issued_at' => now(),
@@ -1634,6 +1699,8 @@ Route::post('/cashier/invoices/offline', function (Request $request) use ($asser
             'parts_total' => $partsTotal,
             'pickup_delivery_fee' => 0,
             'discount_total' => $discount,
+            'discount_type' => $pricingRule->discount_type,
+            'discount_value' => $pricingRule->discount_value,
             'grand_total' => max(0, $subtotal - $discount),
             'status' => 'unpaid',
             'issued_at' => now(),

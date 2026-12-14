@@ -65,7 +65,7 @@
             <label>Jenis layanan <small>(opsional, untuk estimasi awal)</small>
                 <select name="service_catalog_id">
                     <option value="">Belum yakin — konsultasikan keluhan saya</option>
-                    @foreach($serviceCatalogs as $catalog)
+                    @foreach($serviceCatalogs->where('is_active', true)->whereNull('spare_part_id') as $catalog)
                         @php($available = ! $catalog->spare_part_id || ($catalog->sparePart && $catalog->sparePart->stock >= $catalog->spare_part_quantity))
                         <option value="{{ $catalog->id }}" @selected((string) old('service_catalog_id') === (string) $catalog->id) @disabled(! $available)>
                             {{ $catalog->name }} — jasa mulai Rp {{ number_format($catalog->labor_price, 0, ',', '.') }}{{ ! $available ? ' (stok pendukung habis)' : '' }}
@@ -74,7 +74,7 @@
                 </select>
                 <small>Biaya sparepart dan pekerjaan tambahan akan dikonfirmasi bengkel sebelum invoice diterbitkan.</small>
             </label>
-            <label>Keluhan kendaraan<textarea name="complaint" rows="3" minlength="5" maxlength="1000" required placeholder="Jelaskan gejala atau kendala kendaraan">{{ old('complaint') }}</textarea></label>
+            <label>Keluhan kendaraan <small>(opsional)</small><textarea name="complaint" rows="3" maxlength="1000" placeholder="Boleh dikosongkan bila ingin pemeriksaan umum oleh Mekanik">{{ old('complaint') }}</textarea></label>
             <label>Foto keluhan <small>(opsional, maks. 4 MB)</small><input type="file" name="complaint_photo" accept="image/*"></label>
             <fieldset>
                 <legend>Mode kedatangan</legend>

@@ -12,8 +12,13 @@ class ServiceBooking extends Model
 {
     use HasFactory;
 
+    protected function casts(): array
+    {
+        return ['requested_spare_part_ids' => 'array'];
+    }
+
     protected $fillable = [
-        'booking_code', 'booking_source', 'user_id', 'customer_name', 'customer_phone', 'customer_email', 'vehicle_id', 'service_catalog_id', 'service_date', 'service_time', 'service',
+        'booking_code', 'booking_source', 'user_id', 'customer_name', 'customer_phone', 'customer_email', 'vehicle_id', 'service_catalog_id', 'requested_spare_part_ids', 'service_date', 'service_time', 'service',
         'complaint', 'pickup_type', 'pickup_address', 'pickup_time', 'note',
         'complaint_photo_path', 'initial_mileage', 'final_mileage', 'status',
     ];

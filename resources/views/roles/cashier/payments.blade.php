@@ -78,6 +78,20 @@
                 <span class="kicker">{{ $invoice->invoice_number }} · {{ $invoice->booking->booking_code }}</span>
                 <h2>Rp {{ number_format($remaining, 0, ',', '.') }} tersisa</h2>
                 <p>{{ $invoice->booking->customer_display_name }} · {{ $invoice->booking->pickup_type === 'pickup' ? 'Antar-jemput: job antar terbuka saat lunas' : 'Datang sendiri: tandai siap diambil saat lunas' }}</p>
+                @if($invoice->discount_total > 0)
+                    @php($paymentSubtotal = (float) $invoice->labor_total + (float) $invoice->parts_total + (float) $invoice->pickup_delivery_fee)
+                    @php($paymentDiscountType = $invoice->discount_type ?: 'percent')
+                    @php($paymentDiscountValue = $invoice->discount_value ?? ($paymentSubtotal > 0 ? round(((float) $invoice->discount_total / $paymentSubtotal) * 100, 2) : 0))
+                    <p class="payment-discount">
+                        Diskon promo
+                        @if($paymentDiscountType === 'percent')
+                            ({{ rtrim(rtrim(number_format((float) $paymentDiscountValue, 2, ',', '.'), '0'), ',') }}%)
+                        @else
+                            (potongan nominal)
+                        @endif
+                        − Rp {{ number_format($invoice->discount_total, 0, ',', '.') }} sudah dikurangi dari total tagihan.
+                    </p>
+                @endif
                 <p>Untuk pembayaran langsung yang sudah diterima di bengkel. Pembayaran online Midtrans dicatat otomatis.</p>
             </div>
             <span class="status waiting">{{ $invoice->status === 'partial' ? 'Pembayaran sebagian' : 'Menunggu pembayaran' }}</span>
