@@ -18,7 +18,7 @@ class ResetPasswordLink extends Mailable
 
     public function envelope(): Envelope
     {
-        return new Envelope(subject: 'Ubah password Bengkel Apps');
+        return new Envelope(subject: 'Ubah password KarterGo');
     }
 
     public function content(): Content

@@ -66,14 +66,10 @@ class DatabaseSeeder extends Seeder
             $legacyAccount->delete();
         }
 
-        $oil = SparePart::firstOrCreate(['sku' => 'OLI-10W40'], [
-            'name' => 'Oli mesin 10W-40', 'unit' => 'botol', 'purchase_price' => 55000,
-            'selling_price' => 75000, 'stock' => 20, 'minimum_stock' => 3,
-        ]);
-        $brakePad = SparePart::firstOrCreate(['sku' => 'KAMPAS-REM'], [
-            'name' => 'Kampas rem depan', 'unit' => 'set', 'purchase_price' => 140000,
-            'selling_price' => 190000, 'stock' => 12, 'minimum_stock' => 2,
-        ]);
+        $this->call(CommonSparePartsSeeder::class);
+
+        $oil = SparePart::where('sku', 'OLI-10W40')->firstOrFail();
+        $brakePad = SparePart::where('sku', 'KAMPAS-REM')->firstOrFail();
 
         foreach ([
             ['code' => 'SERVIS-UMUM', 'name' => 'Servis umum', 'labor_price' => 100000, 'spare_part_id' => null, 'spare_part_quantity' => 0],
@@ -82,6 +78,8 @@ class DatabaseSeeder extends Seeder
         ] as $catalog) {
             ServiceCatalog::updateOrCreate(['code' => $catalog['code']], $catalog + ['is_active' => true]);
         }
+
+        $this->call(CommonWorkshopServicesSeeder::class);
 
         WorkshopPricingRule::firstOrCreate(['is_active' => true], [
             'pickup_delivery_fee' => 30000, 'discount_type' => 'none', 'discount_value' => 0,

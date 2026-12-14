@@ -35,4 +35,19 @@ return [
         ],
     ],
 
+    'midtrans' => [
+        'server_key' => env('MIDTRANS_SERVER_KEY'),
+        'client_key' => env('MIDTRANS_CLIENT_KEY'),
+        'signature_key' => env('MIDTRANS_SIGNATURE_KEY'),
+        'is_production' => env('MIDTRANS_IS_PRODUCTION', false),
+    ],
+
+    'payment_demo' => [
+        'enabled' => env('PAYMENT_DEMO_ENABLED', false),
+    ],
+
+    'booking' => [
+        'whatsapp_number' => env('BOOKING_WHATSAPP_NUMBER'),
+    ],
+
 ];

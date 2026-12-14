@@ -8,18 +8,18 @@
                 'inventory' => 'Manajemen Stok',
                 'accounts' => 'Manajemen Akun',
                 'pricing' => 'Layanan & Promo',
+                'payment-settings' => 'Gateway Pembayaran',
             ],
         ],
         'cashier' => [
             'label' => 'Kasir',
             'items' => [
                 'dashboard' => 'Dashboard',
-                'booking' => 'Persetujuan booking',
-                'assignment' => 'Penugasan mekanik',
-                'invoice' => 'Buat Invoice',
+                'booking' => 'Booking & Walk-in',
+                'invoice' => 'Tagihan Servis',
                 'payments' => 'Pembayaran',
                 'transactions' => 'Riwayat Transaksi',
-                'reports' => 'Laporan Kasir',
+                'reports' => 'Tutup Kas & Laporan',
                 'receipt' => 'Cetak Nota',
             ],
         ],
@@ -28,15 +28,16 @@
             'items' => [
                 'dashboard' => 'Dashboard',
                 'jobs' => 'Job Saya',
+                'history' => 'Riwayat Job',
             ],
         ],
         'customer' => [
             'label' => 'Customer',
             'items' => [
                 'dashboard' => 'Dashboard',
-                'booking' => 'Booking Online',
-                'tracking' => 'Tracking Kendaraan',
-                'invoice' => 'E-Invoice & Bayar',
+                'booking' => 'Booking Servis',
+                'tracking' => 'Status Servis',
+                'invoice' => 'Tagihan & Pembayaran',
                 'history' => 'Riwayat Servis',
             ],
         ],
@@ -46,9 +47,10 @@
         'inventory' => 'Manajemen stok',
         'accounts' => 'Manajemen akun',
         'pricing' => 'Layanan & promo',
-        'assignment' => 'Penugasan mekanik',
+        'payment-settings' => 'Gateway pembayaran',
+        'assignment' => 'Booking & Walk-in',
         'notifications' => 'Pusat notifikasi',
-        'invoice' => 'Invoice servis',
+        'invoice' => 'Tagihan & Pembayaran',
         'booking' => 'Persetujuan booking',
         'payments' => 'Pembayaran',
         'transactions' => 'Riwayat transaksi',
@@ -59,12 +61,16 @@
         'pickup' => 'Job antar jemput',
         'service' => 'Pekerjaan servis',
         'delivery' => 'Job pengantaran',
-        'booking' => 'Booking servis online',
-        'tracking' => 'Tracking kendaraan',
+        'booking' => 'Booking Servis',
+        'tracking' => 'Status Servis',
         'history' => 'Riwayat servis',
     ];
     $currentNavigation = $navigation[$role];
-    $currentPageTitle = $section === 'booking' && $role === 'cashier' ? 'Persetujuan booking' : $pageTitles[$section];
+    $currentPageTitle = $role === 'cashier' && in_array($section, ['booking', 'assignment'], true)
+        ? 'Booking & Walk-in'
+        : ($role === 'cashier' && $section === 'invoice'
+            ? 'Tagihan Servis'
+            : ($role === 'mechanic' && $section === 'history' ? 'Riwayat Job' : $pageTitles[$section]));
     $primaryRole = $accountRole ?? $role;
     $primaryNavigation = $navigation[$primaryRole] ?? $currentNavigation;
     $headerRole = $role === $primaryRole ? $currentNavigation['label'] : 'Pemantauan '.$currentNavigation['label'];
@@ -83,17 +89,17 @@
     <meta charset="utf-8">
     <meta name="color-scheme" content="light">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{{ $currentPageTitle }} | Bengkel Apps</title>
+    <title>{{ $currentPageTitle }} | KarterGo</title>
     @vite(['resources/css/app.css', 'resources/js/app.js'])
 </head>
-<body class="ops-page" data-live-url="{{ route('workspace.live', $section) }}" data-live-version="{{ $liveVersion }}">
+<body class="ops-page {{ $role === 'cashier' ? 'ops-cashier-page' : '' }}" data-live-url="{{ route('workspace.live', $section) }}" data-live-version="{{ $liveVersion }}">
     <div class="ops-shell">
         <aside class="ops-sidebar" id="ops-navigation" aria-label="Navigasi workspace">
             <a class="ops-brand" href="{{ route('dashboard') }}">
-                <span>BA</span>
+                <span>KG</span>
                 <div>
-                    <strong>Bengkel Apps</strong>
-                    <small>Operational suite</small>
+                    <strong>KarterGo</strong>
+                    <small>Booking & Jemput Servis</small>
                 </div>
             </a>
 
@@ -128,7 +134,7 @@
                     <span class="sr-only">Buka navigasi</span>
                 </button>
                 <div>
-                    <p>{{ $headerRole }} &middot; Bengkel Apps</p>
+                    <p>{{ $headerRole }} &middot; KarterGo</p>
                     <h1>{{ $currentPageTitle }}</h1>
                 </div>
                 <div class="ops-header-actions">
@@ -159,7 +165,7 @@
                 </div>
             </header>
 
-            <div class="ops-content" id="ops-content">
+            <div class="ops-content {{ $role === 'manager' && $section === 'dashboard' ? 'manager-dashboard' : '' }}" id="ops-content">
                 @if(session('success'))
                     <div class="ops-alert success">✓ {{ session('success') }}</div>
                 @endif

@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Lupa password | Bengkel Apps</title>
+    <title>Lupa password | KarterGo</title>
     @vite(['resources/css/app.css', 'resources/js/app.js'])
     <style>
         .auth-page{min-height:100dvh;margin:0;display:grid;place-items:center;padding:24px;background:radial-gradient(circle at 50% 35%,#3a4748,#182123 70%);color:#f5f7f6}
@@ -20,7 +20,7 @@
 </head>
 <body class="auth-page">
     <main class="auth-card">
-        <div class="auth-brand"><span class="auth-mark">BA</span><strong>Bengkel Apps</strong></div>
+        <div class="auth-brand"><span class="auth-mark">KG</span><strong>KarterGo</strong></div>
         <p class="auth-kicker">RESET PASSWORD</p>
         <h1>Lupa password?</h1>
         <p>Masukkan email akunmu. Kami akan mengirim tautan untuk membuat password baru.</p>

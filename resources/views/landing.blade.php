@@ -3,10 +3,10 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="Bengkel Apps membantu pemilik mobil booking servis, memantau progres kendaraan, dan melihat invoice secara online.">
-    <title>Bengkel Apps | Servis mobil yang jelas dan terjadwal</title>
+    <meta name="description" content="KarterGo membantu pemilik mobil booking servis, menjemput kendaraan, memantau progres, dan melihat invoice secara online.">
+    <title>KarterGo - Booking & Jemput Servis</title>
     <script type="application/ld+json">
-    {"@@context":"https://schema.org","@@type":"AutoRepair","name":"Bengkel Apps","description":"Layanan booking dan pengelolaan servis mobil.","priceRange":"Rp","openingHours":"Mo-Sa 08:00-17:00","areaServed":"Indonesia"}
+    {"@@context":"https://schema.org","@@type":"AutoRepair","name":"KarterGo","description":"Layanan booking dan jemput servis mobil.","priceRange":"Rp","openingHours":"Mo-Sa 08:00-17:00","areaServed":"Indonesia"}
     </script>
     @vite(['resources/css/app.css', 'resources/js/app.js'])
     <style>
@@ -16,7 +16,7 @@
 </head>
 <body class="landing">
     <header class="landing-nav">
-        <a class="landing-brand" href="{{ route('landing') }}"><b>BA</b>Bengkel Apps</a>
+        <a class="landing-brand" href="{{ route('landing') }}"><b>KG</b>KarterGo</a>
         <nav class="landing-links" aria-label="Navigasi utama"><a href="#layanan">Layanan</a><a href="#cara-kerja">Cara kerja</a><a href="#tentang">Tentang kami</a></nav>
         <div class="landing-access">
             <a class="landing-staff" href="{{ route('login', ['akses' => 'staff']) }}">Petugas</a>
@@ -38,10 +38,10 @@
             <div class="center"><span class="eyebrow">LAYANAN UNTUK MOBIL ANDA</span><h2>Yang bisa Anda lakukan sebelum datang.</h2><p>Informasi dibuat ringkas supaya pemilik kendaraan bisa menentukan kebutuhan servis dengan tenang.</p></div>
             <div class="services"><article class="service-card"><div class="icon">⚙</div><strong>Servis berkala</strong><p>Pemeriksaan rutin agar performa dan keamanan mobil tetap terjaga.</p></article><article class="service-card"><div class="icon">◌</div><strong>Keluhan mesin & rem</strong><p>Sampaikan gejala kendaraan dan tim dapat menyiapkan pemeriksaan awal.</p></article><article class="service-card"><div class="icon">↔</div><strong>Antar jemput</strong><p>Pilih penjemputan kendaraan saat slot layanan tersedia.</p></article></div>
         </section>
-        <section class="section proof" id="tentang"><div class="split"><div><span class="eyebrow">INFORMASI YANG DAPAT DIPERTANGGUNGJAWABKAN</span><h2>Keputusan servis berdasarkan catatan, bukan tebakan.</h2><p>Bengkel Apps menyimpan keluhan, jadwal, perubahan status, dan tagihan dalam satu alur. Data ini membantu customer, kasir, dan mekanik berbicara dari informasi yang sama.</p><div class="proof-list"><div>Jadwal dibatasi oleh kuota slot per hari</div><div>Status pekerjaan diperbarui oleh mekanik yang ditugaskan</div><div>Biaya terlihat di invoice sebelum pembayaran dicatat</div></div></div><aside class="review"><span class="eyebrow" style="color:#f4c765">PENGALAMAN PELANGGAN</span><p>“Saya tahu kapan mobil dijemput, sedang dikerjakan, sampai siap diantar. Tidak perlu menebak-nebak.”</p><strong>— Raka, pengguna layanan servis mobil</strong></aside></div></section>
+        <section class="section proof" id="tentang"><div class="split"><div><span class="eyebrow">INFORMASI YANG DAPAT DIPERTANGGUNGJAWABKAN</span><h2>Keputusan servis berdasarkan catatan, bukan tebakan.</h2><p>KarterGo menyimpan keluhan, jadwal, penjemputan, perubahan status, dan tagihan dalam satu alur. Data ini membantu customer, kasir, dan mekanik berbicara dari informasi yang sama.</p><div class="proof-list"><div>Jadwal dibatasi oleh kuota slot per hari</div><div>Status pekerjaan diperbarui oleh mekanik yang ditugaskan</div><div>Biaya terlihat di invoice sebelum pembayaran dicatat</div></div></div><aside class="review"><span class="eyebrow" style="color:#f4c765">PENGALAMAN PELANGGAN</span><p>“Saya tahu kapan mobil dijemput, sedang dikerjakan, sampai siap diantar. Tidak perlu menebak-nebak.”</p><strong>— Raka, pengguna layanan servis mobil</strong></aside></div></section>
         <section class="section" id="cara-kerja"><div class="center"><span class="eyebrow">CARA KERJA</span><h2>Tiga langkah menuju servis yang terjadwal.</h2></div><div class="steps"><div class="step"><span>1</span><strong>Pilih tanggal dan jam</strong><p>Slot penuh otomatis tidak dapat dipilih.</p></div><div class="step"><span>2</span><strong>Kirim keluhan mobil</strong><p>Tambahkan kontak dan opsi antar jemput bila diperlukan.</p></div><div class="step"><span>3</span><strong>Pantau progres</strong><p>Masuk ke akun untuk melihat status dan invoice servis.</p></div></div></section>
         <section class="section proof"><div class="center"><span class="eyebrow">PERTANYAAN UMUM</span><h2>Hal yang perlu diketahui.</h2></div><div class="faq"><details><summary>Apakah harus membuat akun untuk booking?</summary><p>Tidak. Booking bisa dikirim tanpa akun. Akun customer memudahkan Anda memantau riwayat, status, dan invoice.</p></details><details><summary>Mengapa jam tertentu tidak dapat dipilih?</summary><p>Setiap jam memiliki kuota servis. Slot ditutup ketika kapasitas untuk tanggal tersebut sudah penuh.</p></details><details><summary>Apakah biaya langsung dibayar saat booking?</summary><p>Tidak. Booking adalah permintaan jadwal. Invoice dibuat setelah pekerjaan servis siap ditagihkan.</p></details></div></section>
     </main>
-    <footer class="landing-footer"><span><b>Bengkel Apps</b> · Sistem layanan bengkel mobil</span><span>Jam layanan: Senin–Sabtu, 08.00–17.00 WIB</span></footer>
+    <footer class="landing-footer"><span><b>KarterGo</b> · Booking & Jemput Servis</span><span>Jam layanan: Senin–Sabtu, 08.00–17.00 WIB</span></footer>
 </body>
 </html>

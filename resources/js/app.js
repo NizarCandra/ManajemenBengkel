@@ -66,10 +66,191 @@ all('[data-action]').forEach((button) => {
 });
 
 all('[data-pickup-choice]').forEach((input) => {
-    input.addEventListener('change', () => {
-        const pickupSelected = document.querySelector('[data-pickup-choice][value="pickup"]')?.checked;
-        document.querySelector('[data-pickup-fields]')?.classList.toggle('hidden', !pickupSelected);
-    });
+    const form = input.closest('form');
+    const updatePickupMode = () => {
+        const pickupSelected = form?.querySelector('[data-pickup-choice][value="pickup"]')?.checked;
+        form?.querySelector('[data-pickup-fields]')?.classList.toggle('hidden', !pickupSelected);
+        const pickupTime = form?.querySelector('[data-pickup-time]');
+        if (pickupTime) pickupTime.required = Boolean(pickupSelected);
+    };
+
+    input.addEventListener('change', updatePickupMode);
+    updatePickupMode();
+});
+
+all('[data-pickup-mode]').forEach((input) => {
+    const form = input.closest('form');
+    const pickupTime = form?.querySelector('[data-pickup-time]');
+    if (!pickupTime) return;
+
+    const updatePickupRequirement = () => {
+        pickupTime.required = input.value === 'pickup';
+    };
+
+    input.addEventListener('change', updatePickupRequirement);
+    updatePickupRequirement();
+});
+
+all('[data-pickup-time]').forEach((pickupSelect) => {
+    const form = pickupSelect.closest('form');
+    const serviceDate = form?.querySelector('[data-service-date], [name="date"], [name="service_date"]');
+    const serviceTime = form?.querySelector('[data-service-slot], [name="time"], [name="service_time"]');
+    const pickupHelp = form?.querySelector('[data-pickup-time-help]');
+
+    if (!serviceDate || !serviceTime) return;
+
+    const updatePickupTimes = () => {
+        const previousValue = pickupSelect.value || pickupSelect.dataset.oldTime || '';
+        const serviceTimeValue = serviceTime.value.slice(0, 5);
+        const serviceTimeParts = serviceTimeValue.split(':').map(Number);
+        const serviceMinutes = serviceTimeParts.length === 2
+            && serviceTimeParts.every(Number.isFinite)
+            ? serviceTimeParts[0] * 60 + serviceTimeParts[1]
+            : NaN;
+
+        pickupSelect.replaceChildren();
+
+        const placeholder = document.createElement('option');
+        placeholder.value = '';
+
+        if (!serviceDate.value || !Number.isFinite(serviceMinutes)) {
+            placeholder.textContent = 'Pilih jam servis terlebih dahulu';
+            pickupSelect.append(placeholder);
+            pickupSelect.disabled = true;
+            if (pickupHelp) pickupHelp.textContent = 'Jadwal jemput minimal 2 jam sebelum servis.';
+            return;
+        }
+
+        const latestPickupMinutes = serviceMinutes - 120;
+        const now = new Date();
+        const today = [
+            now.getFullYear(),
+            String(now.getMonth() + 1).padStart(2, '0'),
+            String(now.getDate()).padStart(2, '0'),
+        ].join('-');
+        const earliestPickupMinutes = serviceDate.value === today
+            ? Math.ceil((now.getHours() * 60 + now.getMinutes()) / 30) * 30
+            : 0;
+        const firstSlot = Math.ceil(earliestPickupMinutes / 30) * 30;
+        const lastSlot = Math.floor(latestPickupMinutes / 30) * 30;
+
+        if (firstSlot > lastSlot) {
+            placeholder.textContent = 'Tidak ada jam jemput yang memenuhi jeda 2 jam';
+            pickupSelect.append(placeholder);
+            pickupSelect.disabled = true;
+            if (pickupHelp) pickupHelp.textContent = 'Pilih jadwal servis yang memberi waktu jemput minimal 2 jam sebelumnya.';
+            return;
+        }
+
+        placeholder.textContent = 'Pilih jam jemput';
+        pickupSelect.append(placeholder);
+
+        for (let minutes = firstSlot; minutes <= lastSlot; minutes += 30) {
+            const hour = String(Math.floor(minutes / 60)).padStart(2, '0');
+            const minute = String(minutes % 60).padStart(2, '0');
+            const value = `${hour}:${minute}`;
+            const option = document.createElement('option');
+            option.value = value;
+            option.textContent = `${value} WIB`;
+            pickupSelect.append(option);
+        }
+
+        pickupSelect.disabled = false;
+        pickupSelect.value = [...pickupSelect.options].some((option) => option.value === previousValue)
+            ? previousValue
+            : '';
+        pickupSelect.dataset.oldTime = '';
+        if (pickupHelp) {
+            pickupHelp.textContent = `Pilih jam jemput paling lambat ${String(Math.floor(latestPickupMinutes / 60)).padStart(2, '0')}:${String(latestPickupMinutes % 60).padStart(2, '0')} WIB (minimal 2 jam sebelum servis).`;
+        }
+    };
+
+    serviceDate.addEventListener('change', updatePickupTimes);
+    serviceTime.addEventListener('change', updatePickupTimes);
+    updatePickupTimes();
+});
+
+all('[data-booking-slots]').forEach((form) => {
+    const dateInput = form.querySelector('[data-service-date]');
+    const timeSelect = form.querySelector('[data-service-slot]');
+    const slotHelp = form.querySelector('[data-slot-help]');
+    const errorBox = form.querySelector('[data-booking-error]');
+    let activeRequest;
+
+    if (!dateInput || !timeSelect) return;
+
+    const loadSlots = async () => {
+        activeRequest?.abort();
+
+        if (!dateInput.value) {
+            timeSelect.replaceChildren(new Option('Pilih tanggal terlebih dahulu', ''));
+            timeSelect.disabled = true;
+            slotHelp.textContent = 'Pilih tanggal untuk melihat jam booking.';
+            return;
+        }
+
+        activeRequest = new AbortController();
+        timeSelect.replaceChildren(new Option('Memuat jam tersedia...', ''));
+        timeSelect.disabled = true;
+        slotHelp.textContent = 'Sedang memeriksa jadwal servis...';
+        errorBox.textContent = '';
+        errorBox.classList.add('hidden');
+
+        try {
+            const url = new URL(timeSelect.dataset.slotUrl, window.location.origin);
+            url.searchParams.set('date', dateInput.value);
+            const response = await fetch(url, {
+                headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                signal: activeRequest.signal,
+            });
+
+            if (!response.ok) throw new Error('Gagal mengambil jadwal servis.');
+
+            const result = await response.json();
+            const slots = result.slots || [];
+            timeSelect.replaceChildren(new Option('Pilih jam booking', ''));
+            let availableCount = 0;
+
+            slots.forEach((slot) => {
+                const option = new Option(slot.label || `${slot.value} WIB`, slot.value);
+                if (!slot.available) {
+                    option.disabled = true;
+                    option.textContent += slot.notice_met ? ' (Penuh)' : ' (Belum bisa dipesan)';
+                } else {
+                    availableCount += 1;
+                }
+                timeSelect.append(option);
+            });
+
+            if (availableCount === 0) {
+                timeSelect.replaceChildren(new Option('Tidak ada jam tersedia', ''));
+                timeSelect.disabled = true;
+                slotHelp.textContent = 'Silakan pilih tanggal servis lainnya.';
+                return;
+            }
+
+            const oldTime = timeSelect.dataset.oldTime || '';
+            if (slots.some((slot) => slot.value === oldTime && slot.available)) {
+                timeSelect.value = oldTime;
+            }
+            timeSelect.dataset.oldTime = '';
+            timeSelect.disabled = false;
+            slotHelp.textContent = 'Pilih salah satu jam booking yang tersedia.';
+            timeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        } catch (error) {
+            if (error.name === 'AbortError') return;
+
+            timeSelect.replaceChildren(new Option('Gagal memuat jam tersedia', ''));
+            timeSelect.disabled = true;
+            slotHelp.textContent = 'Terjadi kesalahan saat mengambil jadwal.';
+            errorBox.textContent = error.message || 'Terjadi kesalahan saat memuat jadwal.';
+            errorBox.classList.remove('hidden');
+            console.error('Booking slots error:', error);
+        }
+    };
+
+    dateInput.addEventListener('change', loadSlots);
+    if (dateInput.value) loadSlots();
 });
 
 all('[data-print]').forEach((button) => {

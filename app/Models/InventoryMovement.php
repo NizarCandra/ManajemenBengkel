@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class InventoryMovement extends Model
 {
-    protected $fillable = ['spare_part_id', 'created_by', 'type', 'quantity', 'note'];
+    protected $fillable = ['spare_part_id', 'created_by', 'type', 'quantity', 'reference_type', 'reference_id', 'note'];
 
     public function sparePart(): BelongsTo
     {

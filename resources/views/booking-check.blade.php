@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Cek status booking | Bengkel Apps</title>
+    <title>Cek status booking | KarterGo</title>
     @vite(['resources/css/app.css', 'resources/js/app.js'])
 </head>
 <body class="ops-page">
@@ -13,7 +13,7 @@
             <div>
                 <span>CEK STATUS BOOKING</span>
                 <h1>Temukan jadwal servis Anda.</h1>
-                <p>Masukkan kode booking serta nomor telepon atau email yang digunakan ketika membuat booking.</p>
+                <p>Masukkan kode booking serta nomor telepon atau email yang digunakan ketika membuat booking. Untuk booking tanpa akun, halaman ini juga membuka kembali tautan persetujuan sparepart.</p>
             </div>
         </section>
 
@@ -24,7 +24,7 @@
                 <label>Nomor telepon atau email<input name="contact" value="{{ old('contact') }}" required></label>
             </div>
             @if($errors->any())<p class="form-message error">{{ $errors->first() }}</p>@endif
-            <button class="ops-primary" type="submit">Cek booking</button>
+            <button class="ops-primary" type="submit">Cek booking</button>  
         </form>
 
         @if($checked && $booking)

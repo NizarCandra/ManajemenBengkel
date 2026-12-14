@@ -53,6 +53,16 @@ class ServiceBooking extends Model
         return $this->hasMany(ServiceProgress::class);
     }
 
+    public function partRequests(): HasMany
+    {
+        return $this->hasMany(ServicePartRequest::class);
+    }
+
+    public function serviceWorkRequests(): HasMany
+    {
+        return $this->hasMany(ServiceWorkRequest::class);
+    }
+
     public function invoice(): HasOne
     {
         return $this->hasOne(Invoice::class);
@@ -62,15 +72,16 @@ class ServiceBooking extends Model
     {
         return match ($this->status) {
             'Menunggu mekanik jemput' => ['Mekanik menuju lokasi'],
-            'Mekanik menuju lokasi' => ['Kendaraan dijemput'],
-            'Kendaraan dijemput' => ['Sampai bengkel'],
-            'Menunggu servis' => ['Sampai bengkel'],
+            'Mekanik menuju lokasi' => ['Kendaraan dijemput', 'Sedang dikerjakan'],
+            'Kendaraan dijemput' => ['Sampai bengkel', 'Sedang dikerjakan'],
+            'Menunggu servis' => ['Sampai bengkel', 'Sedang dikerjakan'],
             'Sampai bengkel' => ['Sedang dikerjakan'],
-            'Sedang dikerjakan' => ['QC selesai'],
+            'Sedang dikerjakan' => ['QC selesai', 'Sudah selesai'],
             'QC selesai' => ['Sudah selesai'],
             'Sudah selesai' => $this->pickup_type === 'pickup' ? ['Menunggu mekanik antar'] : [],
             'Menunggu mekanik antar' => ['Mekanik menuju rumah'],
             'Mekanik menuju rumah' => ['Kendaraan diantar'],
+            'Kendaraan diantar' => ['Selesai'],
             default => [],
         };
     }

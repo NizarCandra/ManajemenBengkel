@@ -17,7 +17,12 @@ class Payment extends Model
         'amount',
         'status',
         'reference_number',
+        'proof_path',
         'paid_at',
+        'gateway_order_id',
+        'gateway_transaction_id',
+        'gateway_status',
+        'gateway_redirect_url',
     ];
 
     protected function casts(): array

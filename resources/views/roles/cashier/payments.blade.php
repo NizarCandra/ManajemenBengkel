@@ -1,7 +1,12 @@
 @php
     $pendingPayments = $invoices->flatMap(fn ($invoice) => $invoice->payments
         ->where('status', 'pending')
-        ->map(fn ($payment) => compact('invoice', 'payment')));
+        ->where('method', '!=', 'midtrans')
+        ->map(fn ($payment) => ['invoice' => $invoice, 'payment' => $payment]));
+    $gatewayPendingPayments = $invoices->flatMap(fn ($invoice) => $invoice->payments
+        ->where('status', 'pending')
+        ->where('method', 'midtrans')
+        ->map(fn ($payment) => ['invoice' => $invoice, 'payment' => $payment]));
     $unpaidInvoices = $invoices
         ->whereIn('status', ['unpaid', 'partial'])
         ->filter(fn ($invoice) => ! $invoice->payments->contains('status', 'pending'));
@@ -11,7 +16,7 @@
     <div>
         <span>PEMBAYARAN & PELEPASAN KENDARAAN</span>
         <h2>Catat pelunasan dahulu, baru kendaraan boleh keluar.</h2>
-        <p>Untuk antar-jemput, sistem otomatis mengirim job antar ke Mekanik setelah status invoice menjadi lunas. Tidak ada tombol antar sebelum itu.</p>
+        <p>Pembayaran online melalui checkout Midtrans akan tercatat otomatis setelah statusnya dikonfirmasi server. Kasir tidak perlu memeriksa bukti transfer; gunakan form di bawah hanya untuk uang yang diterima langsung di bengkel.</p>
     </div>
 </section>
 
@@ -20,7 +25,7 @@
         <div>
             <span>VERIFIKASI TRANSFER / QRIS</span>
             <h2>{{ $pendingPayments->count() }} pembayaran menunggu konfirmasi Kasir.</h2>
-            <p>Pastikan dana dan nomor referensi benar-benar masuk sebelum menekan tombol verifikasi.</p>
+            <p>Periksa dana di rekening atau akun merchant milik bengkel sebelum mengonfirmasi. Jangan gunakan rekening pribadi Kasir; bukti unggahan saja tidak memastikan dana sudah diterima.</p>
         </div>
     </section>
 
@@ -31,6 +36,11 @@
                     <span class="kicker">{{ $row['invoice']->invoice_number }} · {{ $row['invoice']->booking->customer_display_name }}</span>
                     <h2>Rp {{ number_format($row['payment']->amount, 0, ',', '.') }}</h2>
                     <p>{{ strtoupper($row['payment']->method) }} · Referensi: {{ $row['payment']->reference_number ?: 'belum diisi' }}</p>
+                    @if($row['payment']->proof_path)
+                        <a class="ops-secondary payment-proof-link" href="{{ route('payments.proof', $row['payment']) }}" target="_blank" rel="noopener">Lihat bukti pembayaran</a>
+                    @else
+                        <p>Bukti pembayaran tidak tersedia.</p>
+                    @endif
                 </div>
                 <span class="status waiting">Menunggu verifikasi</span>
             </div>
@@ -38,6 +48,23 @@
                 @csrf
                 <button class="ops-primary" type="submit">Dana sudah masuk — verifikasi pembayaran</button>
             </form>
+        </article>
+    @endforeach
+@endif
+
+@if($gatewayPendingPayments->isNotEmpty())
+    <section class="ops-hero compact">
+        <div>
+            <span>CHECKOUT MIDTRANS</span>
+            <h2>{{ $gatewayPendingPayments->count() }} checkout masih menunggu customer.</h2>
+            <p>Status ini belum dianggap lunas dan tidak dapat diverifikasi manual oleh Kasir.</p>
+        </div>
+    </section>
+    @foreach($gatewayPendingPayments as $row)
+        <article class="ops-card payment-card">
+            <span class="kicker">{{ $row['invoice']->invoice_number }} · {{ $row['invoice']->booking->customer_display_name }}</span>
+            <h2>Rp {{ number_format($row['payment']->amount, 0, ',', '.') }}</h2>
+            <p>Menunggu konfirmasi otomatis dari Midtrans.</p>
         </article>
     @endforeach
 @endif
@@ -51,6 +78,7 @@
                 <span class="kicker">{{ $invoice->invoice_number }} · {{ $invoice->booking->booking_code }}</span>
                 <h2>Rp {{ number_format($remaining, 0, ',', '.') }} tersisa</h2>
                 <p>{{ $invoice->booking->customer_display_name }} · {{ $invoice->booking->pickup_type === 'pickup' ? 'Antar-jemput: job antar terbuka saat lunas' : 'Datang sendiri: tandai siap diambil saat lunas' }}</p>
+                <p>Untuk pembayaran langsung yang sudah diterima di bengkel. Pembayaran online Midtrans dicatat otomatis.</p>
             </div>
             <span class="status waiting">{{ $invoice->status === 'partial' ? 'Pembayaran sebagian' : 'Menunggu pembayaran' }}</span>
         </div>
@@ -71,19 +99,33 @@
 @endforelse
 
 <section class="ops-card table-card">
-    <h2>Status kendaraan setelah pembayaran</h2>
+    <h2>Status kendaraan &amp; serah-terima</h2>
     <table>
-        <thead><tr><th>Invoice</th><th>Customer</th><th>Mode</th><th>Status kendaraan</th></tr></thead>
+        <thead><tr><th>Invoice</th><th>Customer</th><th>Mode</th><th>Status kendaraan</th><th>Tindakan</th></tr></thead>
         <tbody>
             @forelse($invoices->where('status', 'paid') as $invoice)
                 <tr>
                     <td>{{ $invoice->invoice_number }}</td>
                     <td>{{ $invoice->booking->customer_display_name }}</td>
                     <td>{{ $invoice->booking->pickup_type === 'pickup' ? 'Antar-jemput' : 'Datang sendiri' }}</td>
-                    <td><span class="status done">{{ $invoice->booking->status }}</span></td>
+                    <td>
+                        <span class="status done">{{ $invoice->booking->status }}</span>
+                        @if($invoice->payments->contains(fn ($payment) => $payment->method === 'demo' && $payment->status === 'paid'))
+                            <small>Alur pembayaran DEMO · bukan uang diterima</small>
+                        @endif
+                    <td>
+                        @if($invoice->booking->pickup_type === 'self' && $invoice->booking->status === 'Siap diambil customer')
+                            <form method="post" action="{{ route('cashier.customer-pickup.confirm', $invoice) }}" onsubmit="return confirm('Konfirmasi bahwa kendaraan sudah diserahkan kepada customer?')">
+                                @csrf
+                                <button class="ops-secondary" type="submit">Konfirmasi pengambilan</button>
+                            </form>
+                        @else
+                            —
+                        @endif
+                    </td>
                 </tr>
             @empty
-                <tr><td colspan="4">Belum ada invoice lunas.</td></tr>
+                <tr><td colspan="5">Belum ada invoice lunas.</td></tr>
             @endforelse
         </tbody>
     </table>

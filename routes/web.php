@@ -8,25 +8,29 @@ use App\Models\Payment;
 use App\Models\ServiceCatalog;
 use App\Models\ServiceAssignment;
 use App\Models\ServiceBooking;
+use App\Models\ServicePartRequest;
+use App\Models\ServiceWorkRequest;
 use App\Models\ServiceProgress;
 use App\Models\SparePart;
 use App\Models\User;
 use App\Models\WorkshopNotification;
 use App\Models\WorkshopPricingRule;
+use App\Services\MidtransSnapGateway;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 $sections = [
-    'manager' => ['dashboard', 'inventory', 'accounts', 'pricing', 'notifications'],
+    'manager' => ['dashboard', 'inventory', 'accounts', 'pricing', 'payment-settings', 'notifications'],
     'cashier' => ['dashboard', 'booking', 'assignment', 'invoice', 'payments', 'transactions', 'reports', 'receipt', 'notifications'],
-    'mechanic' => ['dashboard', 'jobs', 'pickup', 'service', 'delivery', 'notifications'],
+    'mechanic' => ['dashboard', 'jobs', 'pickup', 'service', 'delivery', 'history', 'notifications'],
     'customer' => ['dashboard', 'booking', 'tracking', 'invoice', 'history', 'notifications'],
 ];
 
@@ -37,16 +41,18 @@ $bookingAvailableFrom = function (): \Carbon\Carbon {
 $availableServiceSlots = function (string $date) use ($bookingAvailableFrom): array {
     $capacity = max(1, (int) config('workshop.service_slot_capacity', 1));
     $bookingAvailableFrom = $bookingAvailableFrom();
-    $bookedByTime = ServiceBooking::query()
+    $bookedTimes = ServiceBooking::query()
         ->whereDate('service_date', $date)
-        ->selectRaw('service_time, COUNT(*) as total')
-        ->groupBy('service_time')
-        ->pluck('total', 'service_time');
+        ->pluck('service_time')
+        ->all();
 
     return collect(config('workshop.service_slots', []))
-        ->map(function (string $time) use ($bookedByTime, $capacity, $date, $bookingAvailableFrom) {
-            $booked = (int) ($bookedByTime[$time] ?? $bookedByTime[$time.':00'] ?? 0);
-            $noticeMet = \Carbon\Carbon::parse($date.' '.$time)->gte($bookingAvailableFrom);
+        ->map(function (string $time) use ($bookedTimes, $capacity, $date, $bookingAvailableFrom) {
+            $slotStart = \Carbon\Carbon::parse($date.' '.$time);
+            $booked = collect($bookedTimes)->filter(function ($bookedTime) use ($time) {
+                return substr((string) $bookedTime, 0, 5) === $time;
+            })->count();
+            $noticeMet = $slotStart->gte($bookingAvailableFrom);
 
             return [
                 'value' => $time,
@@ -60,16 +66,16 @@ $availableServiceSlots = function (string $date) use ($bookingAvailableFrom): ar
         ->all();
 };
 
-$assertServiceSlotAvailable = function (string $date, string $time) use ($availableServiceSlots): void {
+$assertServiceSlotAvailable = function (string $date, string $time, string $field = 'time') use ($availableServiceSlots): void {
     $slot = collect($availableServiceSlots($date))->firstWhere('value', $time);
     if (! $slot) {
-        throw ValidationException::withMessages(['time' => 'Pilih jam servis dari slot yang tersedia.']);
+        throw ValidationException::withMessages([$field => 'Pilih jam servis dari slot yang tersedia.']);
     }
     if (! $slot['notice_met']) {
-        throw ValidationException::withMessages(['time' => 'Booking harus dibuat minimal 2 jam sebelum jadwal servis.']);
+        throw ValidationException::withMessages([$field => 'Booking harus dibuat minimal 2 jam sebelum jadwal servis.']);
     }
     if (! $slot['available']) {
-        throw ValidationException::withMessages(['time' => 'Slot jam servis ini sudah penuh. Silakan pilih jam lain.']);
+        throw ValidationException::withMessages([$field => 'Slot jam servis ini sudah penuh. Silakan pilih jam lain.']);
     }
 };
 
@@ -80,9 +86,119 @@ $assertPickupBeforeService = function (array $data): void {
 
     $serviceDate = $data['date'] ?? $data['service_date'];
     $serviceTime = $data['time'] ?? $data['service_time'];
-    if (\Carbon\Carbon::parse($serviceDate.' '.$data['pickup_time'])->gte(\Carbon\Carbon::parse($serviceDate.' '.$serviceTime))) {
-        throw ValidationException::withMessages(['pickup_time' => 'Jam jemput harus lebih awal dari jadwal servis yang dipilih.']);
+    $pickupAt = \Carbon\Carbon::parse($serviceDate.' '.$data['pickup_time']);
+    $latestPickupAt = \Carbon\Carbon::parse($serviceDate.' '.$serviceTime)->subHours(2);
+    if ($pickupAt->gt($latestPickupAt)) {
+        throw ValidationException::withMessages(['pickup_time' => 'Jam jemput harus minimal 2 jam sebelum jadwal servis.']);
     }
+};
+
+$applyServicePartDecision = function (ServicePartRequest $partRequest, string $decision, callable $notifyLowStock): bool {
+    return \Illuminate\Support\Facades\DB::transaction(function () use ($partRequest, $decision, $notifyLowStock) {
+        $lockedRequest = ServicePartRequest::query()->lockForUpdate()->findOrFail($partRequest->id);
+        if ($lockedRequest->status !== 'pending') {
+            return false;
+        }
+
+        if ($decision === 'approve') {
+            $part = SparePart::query()->lockForUpdate()->findOrFail($lockedRequest->spare_part_id);
+            if ($part->stock < $lockedRequest->quantity) {
+                throw ValidationException::withMessages([
+                    'part_request' => "Stok {$part->name} sudah tidak mencukupi. Minta Mekanik mengajukan sparepart pengganti.",
+                ]);
+            }
+
+            $wasLowStock = $part->stock <= $part->minimum_stock;
+            $part->decrement('stock', $lockedRequest->quantity);
+            $part->refresh();
+            if (! $wasLowStock && $part->stock <= $part->minimum_stock) {
+                $notifyLowStock($part);
+            }
+            InventoryMovement::create([
+                'spare_part_id' => $part->id,
+                'created_by' => $lockedRequest->mechanic_id,
+                'type' => 'stock_out',
+                'quantity' => $lockedRequest->quantity,
+                'reference_type' => 'service_part_request',
+                'reference_id' => $lockedRequest->id,
+                'note' => 'Disetujui Customer untuk '.$lockedRequest->booking->booking_code,
+            ]);
+        }
+
+        $lockedRequest->update([
+            'status' => $decision === 'approve' ? 'approved' : 'rejected',
+            'decided_at' => now(),
+        ]);
+        WorkshopNotification::create([
+            'user_id' => $lockedRequest->mechanic_id,
+            'type' => 'part_decision',
+            'title' => $decision === 'approve' ? 'Sparepart disetujui Customer' : 'Sparepart ditolak Customer',
+            'body' => $lockedRequest->booking->booking_code.' · '.$lockedRequest->part_name.' × '.$lockedRequest->quantity,
+        ]);
+
+        return true;
+    });
+};
+
+$applyServiceWorkDecision = function (ServiceWorkRequest $workRequest, string $decision, callable $notifyLowStock): bool {
+    return \Illuminate\Support\Facades\DB::transaction(function () use ($workRequest, $decision, $notifyLowStock) {
+        $lockedRequest = ServiceWorkRequest::query()->lockForUpdate()->findOrFail($workRequest->id);
+        if ($lockedRequest->status !== 'pending') {
+            return false;
+        }
+
+        $booking = ServiceBooking::query()->lockForUpdate()->findOrFail($lockedRequest->service_booking_id);
+        if ($decision === 'approve') {
+            if ($booking->service_catalog_id && (int) $booking->service_catalog_id !== (int) $lockedRequest->service_catalog_id) {
+                throw ValidationException::withMessages([
+                    'service_request' => 'Booking sudah memiliki layanan yang dipilih. Hubungi Kasir untuk menyelesaikan perubahan ini.',
+                ]);
+            }
+
+            if ($lockedRequest->spare_part_id && $lockedRequest->quantity > 0) {
+                $part = SparePart::query()->lockForUpdate()->findOrFail($lockedRequest->spare_part_id);
+                if ($part->stock < $lockedRequest->quantity) {
+                    throw ValidationException::withMessages([
+                        'service_request' => "Stok {$part->name} sudah tidak mencukupi. Minta Mekanik mengajukan layanan atau sparepart pengganti.",
+                    ]);
+                }
+
+                $wasLowStock = $part->stock <= $part->minimum_stock;
+                $part->decrement('stock', $lockedRequest->quantity);
+                $part->refresh();
+                if (! $wasLowStock && $part->stock <= $part->minimum_stock) {
+                    $notifyLowStock($part);
+                }
+                InventoryMovement::create([
+                    'spare_part_id' => $part->id,
+                    'created_by' => $lockedRequest->mechanic_id,
+                    'type' => 'stock_out',
+                    'quantity' => $lockedRequest->quantity,
+                    'reference_type' => 'service_work_request',
+                    'reference_id' => $lockedRequest->id,
+                    'note' => 'Layanan dan sparepart disetujui Customer untuk '.$booking->booking_code,
+                ]);
+            }
+
+            $booking->update([
+                'service_catalog_id' => $lockedRequest->service_catalog_id,
+                'service' => $lockedRequest->service_name,
+            ]);
+        }
+
+        $lockedRequest->update([
+            'status' => $decision === 'approve' ? 'approved' : 'rejected',
+            'decided_at' => now(),
+        ]);
+        WorkshopNotification::create([
+            'user_id' => $lockedRequest->mechanic_id,
+            'type' => 'service_decision',
+            'title' => $decision === 'approve' ? 'Layanan disetujui Customer' : 'Layanan ditolak Customer',
+            'body' => $booking->booking_code.' · '.$lockedRequest->service_name,
+        ]);
+
+        return true;
+    });
 };
 
 $assignmentScheduleFromBooking = function (ServiceBooking $booking): array {
@@ -208,6 +324,8 @@ $accountHasOperationalHistory = function (User $user): bool {
     return ServiceBooking::where('user_id', $user->id)->exists()
         || ServiceAssignment::where('mechanic_id', $user->id)->exists()
         || ServiceProgress::where('updated_by', $user->id)->exists()
+        || ServicePartRequest::where('mechanic_id', $user->id)->exists()
+        || ServiceWorkRequest::where('mechanic_id', $user->id)->exists()
         || Invoice::where('cashier_id', $user->id)->exists()
         || Payment::where('received_by', $user->id)->exists()
         || InventoryMovement::where('created_by', $user->id)->exists()
@@ -219,6 +337,8 @@ $liveDataVersion = function (): string {
         'bookings' => ServiceBooking::query()->selectRaw('COUNT(*) as total, MAX(id) as latest_id, MAX(updated_at) as updated_at')->first()->toArray(),
         'assignments' => ServiceAssignment::query()->selectRaw('COUNT(*) as total, MAX(id) as latest_id, MAX(updated_at) as updated_at')->first()->toArray(),
         'progresses' => ServiceProgress::query()->selectRaw('COUNT(*) as total, MAX(id) as latest_id, MAX(updated_at) as updated_at')->first()->toArray(),
+        'part_requests' => ServicePartRequest::query()->selectRaw('COUNT(*) as total, MAX(id) as latest_id, MAX(updated_at) as updated_at')->first()->toArray(),
+        'service_work_requests' => ServiceWorkRequest::query()->selectRaw('COUNT(*) as total, MAX(id) as latest_id, MAX(updated_at) as updated_at')->first()->toArray(),
         'invoices' => Invoice::query()->selectRaw('COUNT(*) as total, MAX(id) as latest_id, MAX(updated_at) as updated_at')->first()->toArray(),
         'payments' => Payment::query()->selectRaw('COUNT(*) as total, MAX(id) as latest_id, MAX(updated_at) as updated_at')->first()->toArray(),
         'spare_parts' => SparePart::query()->selectRaw('COUNT(*) as total, MAX(id) as latest_id, MAX(updated_at) as updated_at')->first()->toArray(),
@@ -230,7 +350,10 @@ $liveDataVersion = function (): string {
     return hash('sha256', json_encode($versions));
 };
 
-$workspace = function (string $section) use ($workspaceContext, $liveDataVersion, $accountHasOperationalHistory) {
+$isPaymentDemoEnabled = fn (): bool => app()->environment(['local', 'testing'])
+    && filter_var(config('services.payment_demo.enabled', false), FILTER_VALIDATE_BOOLEAN);
+
+$workspace = function (string $section) use ($workspaceContext, $liveDataVersion, $accountHasOperationalHistory, $isPaymentDemoEnabled) {
     ['accountRole' => $accountRole, 'canPreview' => $canPreview, 'workspaceRole' => $workspaceRole] = $workspaceContext();
     $currentUser = session('user_email')
         ? User::where('email', session('user_email'))->first()
@@ -239,19 +362,20 @@ $workspace = function (string $section) use ($workspaceContext, $liveDataVersion
     $customerIds = $currentUser?->role === 'customer'
         ? [$currentUser->id]
         : ($isRolePreview && $workspaceRole === 'customer' ? User::where('role', 'customer')->pluck('id')->all() : []);
+    $customerBookingRelations = ['vehicle', 'assignment.mechanic', 'invoice.payments', 'invoice.items', 'partRequests.mechanic', 'partRequests.sparePart', 'serviceWorkRequests.mechanic', 'serviceWorkRequests.sparePart'];
+    if ($section === 'tracking') {
+        $customerBookingRelations[] = 'progresses.updater';
+    }
     $customerBookings = $customerIds
-        ? ServiceBooking::query()->with(['vehicle', 'assignment.mechanic', 'invoice'])->whereIn('user_id', $customerIds)->latest()->get()
+        ? ServiceBooking::query()->with($customerBookingRelations)->whereIn('user_id', $customerIds)->latest()->get()
         : collect();
-    $booking = $customerIds
-        ? ServiceBooking::query()->with(['assignment.mechanic', 'progresses.updater', 'invoice.payments'])->whereIn('user_id', $customerIds)->latest()->first()
-        : null;
 
     $bookings = ServiceBooking::query()
-        ->with(['user', 'serviceCatalog.sparePart', 'assignment.mechanic', 'invoice'])
+        ->with(['user', 'serviceCatalog.sparePart', 'assignment.mechanic', 'invoice', 'partRequests.sparePart', 'partRequests.mechanic', 'serviceWorkRequests.serviceCatalog', 'serviceWorkRequests.sparePart', 'serviceWorkRequests.mechanic'])
         ->latest()
         ->get();
     $mechanics = User::query()->where('role', 'mechanic')->orderBy('name')->get();
-    $invoices = Invoice::query()->with(['booking.user', 'payments'])->latest()->get();
+    $invoices = Invoice::query()->with(['booking.user', 'payments', 'items.sparePart'])->latest()->get();
     $spareParts = SparePart::query()->orderBy('stock')->get();
     $serviceCatalogs = ServiceCatalog::query()->with('sparePart')->orderBy('name')->get();
     $pricingRule = WorkshopPricingRule::query()->where('is_active', true)->latest()->first()
@@ -278,8 +402,8 @@ $workspace = function (string $section) use ($workspaceContext, $liveDataVersion
         : [];
 
     $assignments = $currentUser?->role === 'mechanic'
-        ? ServiceAssignment::query()->with('booking.user')->where('mechanic_id', $currentUser->id)->latest()->get()
-        : ServiceAssignment::query()->with('booking.user', 'mechanic')->latest()->get();
+        ? ServiceAssignment::query()->with(['booking.user', 'booking.partRequests.sparePart', 'booking.partRequests.mechanic', 'booking.serviceCatalog.sparePart', 'booking.serviceWorkRequests.serviceCatalog', 'booking.serviceWorkRequests.sparePart', 'booking.serviceWorkRequests.mechanic'])->where('mechanic_id', $currentUser->id)->latest()->get()
+        : ServiceAssignment::query()->with(['booking.user', 'booking.partRequests.sparePart', 'booking.partRequests.mechanic', 'booking.serviceCatalog.sparePart', 'booking.serviceWorkRequests.serviceCatalog', 'booking.serviceWorkRequests.sparePart', 'booking.serviceWorkRequests.mechanic', 'mechanic'])->latest()->get();
     $notificationUserIds = $isRolePreview
         ? User::query()->where('role', $workspaceRole === 'manager' ? 'owner' : $workspaceRole)->pluck('id')->all()
         : ($currentUser ? [$currentUser->id] : []);
@@ -301,9 +425,6 @@ $workspace = function (string $section) use ($workspaceContext, $liveDataVersion
         'section' => $section,
         'viewSection' => $viewSection,
         'liveVersion' => $liveDataVersion(),
-        'latestBooking' => $booking,
-        'hasRealBooking' => $booking !== null,
-        'pickup' => ($booking?->pickup_type ?? 'pickup') === 'pickup',
         'workspaceRole' => $workspaceRole,
         'accountRole' => $accountRole,
         'canPreview' => $canPreview,
@@ -316,6 +437,9 @@ $workspace = function (string $section) use ($workspaceContext, $liveDataVersion
         'spareParts' => $spareParts,
         'serviceCatalogs' => $serviceCatalogs,
         'pricingRule' => $pricingRule,
+        'paymentGatewayConfigured' => app(MidtransSnapGateway::class)->isConfigured(),
+        'paymentGatewayProduction' => app(MidtransSnapGateway::class)->isProduction(),
+        'paymentDemoEnabled' => $isPaymentDemoEnabled() && $accountRole === 'customer' && ! $isRolePreview,
         'inventoryMovements' => $inventoryMovements,
         'customers' => $customers,
         'accounts' => $accounts,
@@ -419,6 +543,13 @@ Route::get('/workspace/{section}', function (string $section) use ($sections, $w
     if (! session('role')) return redirect()->route('login')->with('status', 'Silakan masuk terlebih dahulu untuk membuka halaman ini.');
     ['workspaceRole' => $workspaceRole] = $workspaceContext();
     abort_unless(in_array($section, $sections[$workspaceRole] ?? [], true), 404);
+    if ($workspaceRole === 'cashier' && $section === 'assignment') {
+        return redirect()->route('workspace.section', 'booking');
+    }
+    if ($workspaceRole === 'mechanic' && in_array($section, ['pickup', 'service', 'delivery'], true)) {
+        return redirect()->route('workspace.section', ['section' => 'jobs', 'phase' => $section]);
+    }
+
     return $workspace($section);
 })->name('workspace.section');
 
@@ -442,16 +573,30 @@ Route::get('/booking-slots', function (Request $request) use ($availableServiceS
     ]);
 })->name('booking.slots');
 
-Route::get('/booking-online', function () {
-    $serviceCatalogs = ServiceCatalog::query()->with('sparePart')->where('is_active', true)->orderBy('name')->get();
+$bookingPageView = function () {
+    $customer = User::where('email', session('user_email'))->where('role', 'customer')->first();
+    $serviceCatalogs = $customer
+        ? ServiceCatalog::query()->with('sparePart')->where('is_active', true)->orderBy('name')->get()
+        : collect();
+    $spareParts = $customer
+        ? SparePart::query()->orderBy('name')->get()
+        : collect();
+    $whatsappNumber = preg_replace('/\D+/', '', (string) config('services.booking.whatsapp_number'));
+    if (str_starts_with($whatsappNumber, '0')) {
+        $whatsappNumber = '62'.substr($whatsappNumber, 1);
+    }
+    $whatsappBookingUrl = preg_match('/^62\d{8,12}$/', $whatsappNumber)
+        ? 'https://wa.me/'.$whatsappNumber.'?text='.rawurlencode(
+            "Halo, saya ingin booking servis.\nNama:\nKendaraan / nomor polisi:\nKeluhan:\nTanggal dan jam pilihan:\nLayanan (jika tahu):\nDatang sendiri atau perlu dijemput:\nAlamat jemput (jika perlu):",
+        )
+        : null;
 
-    return view('booking-online', compact('serviceCatalogs'));
-})->name('booking.online');
-Route::get('/booking', function () {
-    $serviceCatalogs = ServiceCatalog::query()->with('sparePart')->where('is_active', true)->orderBy('name')->get();
+    return view('booking-online', compact('customer', 'serviceCatalogs', 'spareParts', 'whatsappBookingUrl'));
+};
 
-    return view('booking-online', compact('serviceCatalogs'));
-})->name('booking.public');
+Route::get('/booking-online', $bookingPageView)->name('booking.online');
+Route::get('/booking', $bookingPageView)->name('booking.public');
+
 Route::get('/cek-booking', fn () => view('booking-check', ['booking' => null, 'checked' => false]))->name('booking.check');
 Route::post('/cek-booking', function (Request $request) {
     $data = $request->validate([
@@ -473,9 +618,19 @@ Route::post('/cek-booking', function (Request $request) {
         return back()->withInput()->withErrors(['booking_code' => 'Kode booking atau kontak tidak ditemukan. Periksa kembali data Anda.']);
     }
 
+    if ($booking->user_id === null) {
+        return redirect()->to(URL::temporarySignedRoute(
+            'booking.guest-status',
+            now()->addDays(30),
+            ['booking' => $booking->booking_code],
+        ))->with('success', 'Tautan status booking dibuka kembali. Simpan halaman ini untuk melihat dan menyetujui permintaan sparepart.');
+    }
+
     return view('booking-check', compact('booking') + ['checked' => true]);
-})->name('booking.check.submit');
+})->middleware('throttle:10,1')->name('booking.check.submit');
 Route::get('/booking-online/{booking:booking_code}', function (ServiceBooking $booking) {
+    $booking->load(['assignment.mechanic', 'invoice.items', 'partRequests.mechanic', 'partRequests.sparePart', 'serviceWorkRequests.mechanic', 'serviceWorkRequests.sparePart']);
+
     return view('booking-guest-status', compact('booking'));
 })->middleware('signed')->name('booking.guest-status');
 
@@ -483,6 +638,10 @@ Route::post('/booking', function (Request $request) use ($assertServiceSlotAvail
     $user = User::where('email', session('user_email'))->first();
     if ($user && $user->role !== 'customer') {
         return redirect()->route('dashboard')->with('status', 'Akses booking hanya untuk akun customer.');
+    }
+    if (! $user) {
+        return redirect()->route('booking.online')
+            ->with('status', 'Booking tanpa akun diproses melalui WhatsApp bengkel. Kasir akan mengecek slot dan mencatat booking Anda.');
     }
 
     $data = $request->validate([
@@ -507,13 +666,14 @@ Route::post('/booking', function (Request $request) use ($assertServiceSlotAvail
     }
     $assertServiceSlotAvailable($data['date'], $data['time']);
     $assertPickupBeforeService($data);
+
     $booking = ServiceBooking::create([
         'booking_code' => 'BK-'.now()->format('ymd-His').'-'.Str::upper(Str::random(3)),
         'booking_source' => 'online',
-        'user_id' => $user?->id,
-        'customer_name' => $data['customer_name'] ?? $user?->name,
+        'user_id' => $user->id,
+        'customer_name' => $data['customer_name'] ?? $user->name,
         'customer_phone' => $data['customer_phone'] ?? null,
-        'customer_email' => $data['customer_email'] ?? $user?->email,
+        'customer_email' => $data['customer_email'] ?? $user->email,
         'service_catalog_id' => $serviceCatalog?->id,
         'service_date' => $data['date'],
         'service_time' => $data['time'],
@@ -532,28 +692,25 @@ Route::post('/booking', function (Request $request) use ($assertServiceSlotAvail
         'title' => 'Booking customer baru',
         'body' => $booking->booking_code.' dari '.$booking->customer_display_name,
     ]));
-    if (! $user) {
-        return redirect()->to(URL::temporarySignedRoute('booking.guest-status', now()->addDays(30), ['booking' => $booking->booking_code]))
-            ->with('success', "Booking {$booking->booking_code} terkirim ke Kasir. Simpan kode booking untuk mengecek status.");
-    }
 
     return redirect()->route('workspace.section', 'tracking')->with('success', "Booking {$booking->booking_code} menunggu persetujuan Kasir.");
 })->name('booking.store');
 
-Route::post('/cashier/bookings/offline', function (Request $request) use ($assertActiveWorkspaceUser, $assertServiceSlotAvailable, $assertPickupBeforeService) {
+Route::post('/cashier/bookings/offline', function (Request $request) use ($assertActiveWorkspaceUser, $assertServiceSlotAvailable, $assertPickupBeforeService, $assignmentScheduleFromBooking) {
     $assertActiveWorkspaceUser();
     abort_unless(session('account_role', session('role')) === 'cashier', 403);
     $data = $request->validate([
         'customer_name' => ['required', 'string', 'max:100'],
         'customer_phone' => ['required', 'string', 'max:30'],
         'customer_email' => ['nullable', 'email', 'max:255'],
-        'service_date' => ['required', 'date'],
+        'service_date' => ['required', 'date', 'after_or_equal:today'],
         'service_time' => ['required', 'date_format:H:i'],
         'service_catalog_id' => ['nullable', 'exists:service_catalogs,id'],
         'complaint' => ['required', 'string', 'min:5', 'max:1000'],
         'pickup_type' => ['required', Rule::in(['self', 'pickup'])],
         'pickup_address' => ['nullable', 'required_if:pickup_type,pickup', 'string', 'max:1000'],
         'pickup_time' => ['nullable', 'required_if:pickup_type,pickup', 'date_format:H:i'],
+        'mechanic_id' => ['nullable', 'exists:users,id'],
     ]);
     $serviceCatalog = ! empty($data['service_catalog_id'])
         ? ServiceCatalog::with('sparePart')->whereKey($data['service_catalog_id'])->where('is_active', true)->firstOrFail()
@@ -561,9 +718,15 @@ Route::post('/cashier/bookings/offline', function (Request $request) use ($asser
     if ($serviceCatalog?->spare_part_id && (! $serviceCatalog->sparePart || $serviceCatalog->sparePart->stock < $serviceCatalog->spare_part_quantity)) {
         throw ValidationException::withMessages(['service_catalog_id' => 'Sparepart untuk layanan ini sedang tidak tersedia.']);
     }
-    $assertServiceSlotAvailable($data['service_date'], $data['service_time']);
+    $assertServiceSlotAvailable($data['service_date'], $data['service_time'], 'service_time');
     $assertPickupBeforeService($data);
+    $mechanic = ! empty($data['mechanic_id'])
+        ? User::whereKey($data['mechanic_id'])->where('role', 'mechanic')->firstOrFail()
+        : null;
     $cashier = User::where('email', session('user_email'))->first();
+    $status = $mechanic
+        ? ($data['pickup_type'] === 'pickup' ? 'Menunggu mekanik jemput' : 'Menunggu servis')
+        : 'Menunggu penugasan mekanik';
     $booking = ServiceBooking::create([
         'booking_code' => 'BK-'.now()->format('ymd-His').'-'.Str::upper(Str::random(3)),
         'booking_source' => 'offline',
@@ -579,25 +742,53 @@ Route::post('/cashier/bookings/offline', function (Request $request) use ($asser
         'pickup_type' => $data['pickup_type'],
         'pickup_address' => $data['pickup_address'] ?? null,
         'pickup_time' => $data['pickup_time'] ?? null,
-        'status' => 'Menunggu penugasan mekanik',
+        'status' => $status,
     ]);
-    ServiceProgress::create(['service_booking_id' => $booking->id, 'updated_by' => $cashier?->id, 'status' => $booking->status, 'note' => 'Booking offline dicatat dan disetujui Kasir.', 'progress_percent' => 0]);
-    return back()->with('success', "Booking offline {$booking->booking_code} dibuat dan disetujui.");
+    ServiceProgress::create([
+        'service_booking_id' => $booking->id,
+        'updated_by' => $cashier?->id,
+        'status' => $booking->status,
+        'note' => $mechanic
+            ? 'Booking offline dicatat dan langsung ditugaskan ke '.$mechanic->name.'.'
+            : 'Booking offline dicatat dan menunggu penugasan mekanik.',
+        'progress_percent' => 0,
+    ]);
+
+    if ($mechanic) {
+        ServiceAssignment::create(array_merge([
+            'service_booking_id' => $booking->id,
+            'mechanic_id' => $mechanic->id,
+        ], $assignmentScheduleFromBooking($booking)));
+        WorkshopNotification::create([
+            'user_id' => $mechanic->id,
+            'type' => 'job_assigned',
+            'title' => 'Penugasan baru dari Kasir',
+            'body' => $booking->booking_code.' · '.$booking->customer_display_name,
+        ]);
+    }
+
+    return back()->with('success', $mechanic
+        ? "Booking offline {$booking->booking_code} dibuat dan langsung ditugaskan ke {$mechanic->name}."
+        : "Booking offline {$booking->booking_code} dibuat; pilih mekanik dari antrean penugasan.");
 })->name('cashier.bookings.offline');
 
 Route::post('/cashier/bookings/{booking}/approve', function (ServiceBooking $booking) use ($assertActiveWorkspaceUser, $assignmentScheduleFromBooking) {
     $assertActiveWorkspaceUser();
     abort_unless(session('account_role', session('role')) === 'cashier', 403);
     abort_unless($booking->booking_source === 'online' && in_array($booking->status, ['Menunggu persetujuan kasir', 'Menunggu konfirmasi bengkel'], true), 404);
-    $data = request()->validate(['mechanic_id' => ['nullable', 'exists:users,id']]);
+    $data = request()->validate([
+        'mechanic_id' => ['nullable', Rule::exists('users', 'id')->where(fn ($query) => $query->where('role', 'mechanic'))],
+    ]);
+    $mechanic = ! empty($data['mechanic_id'])
+        ? User::whereKey($data['mechanic_id'])->where('role', 'mechanic')->firstOrFail()
+        : null;
     $booking->update(['status' => 'Menunggu penugasan mekanik']);
     $cashierId = User::where('email', session('user_email'))->value('id');
     ServiceProgress::create(['service_booking_id' => $booking->id, 'updated_by' => $cashierId, 'status' => $booking->status, 'note' => 'Booking disetujui Kasir; data dan pilihan layanan Customer dipertahankan.', 'progress_percent' => 0]);
     if ($booking->user_id) {
         WorkshopNotification::create(['user_id' => $booking->user_id, 'type' => 'booking_approved', 'title' => 'Booking disetujui Kasir', 'body' => $booking->booking_code.' · '.($booking->pickup_type === 'pickup' ? 'Antar jemput' : 'Datang sendiri')]);
     }
-    if (! empty($data['mechanic_id'])) {
-        $mechanic = User::whereKey($data['mechanic_id'])->where('role', 'mechanic')->firstOrFail();
+    if ($mechanic) {
         ServiceAssignment::create(array_merge([
             'service_booking_id' => $booking->id,
             'mechanic_id' => $mechanic->id,
@@ -607,10 +798,10 @@ Route::post('/cashier/bookings/{booking}/approve', function (ServiceBooking $boo
         ServiceProgress::create(['service_booking_id' => $booking->id, 'updated_by' => $cashierId, 'status' => $status, 'note' => 'Ditugaskan Kasir ke '.$mechanic->name, 'progress_percent' => 0]);
         WorkshopNotification::create(['user_id' => $mechanic->id, 'type' => 'job_assigned', 'title' => 'Penugasan baru dari Kasir', 'body' => $booking->booking_code.' · '.$booking->customer_display_name]);
 
-        return redirect()->route('workspace.section', 'assignment')->with('success', "Booking {$booking->booking_code} disetujui dan ditugaskan ke {$mechanic->name}.");
+        return redirect()->route('workspace.section', 'booking')->with('success', "Booking {$booking->booking_code} disetujui dan ditugaskan ke {$mechanic->name}.");
     }
 
-    return back()->with('success', "Booking {$booking->booking_code} disetujui; Kasir dapat memilih mekanik di menu Penugasan.");
+    return back()->with('success', "Booking {$booking->booking_code} disetujui; pilih mekanik pada antrean di halaman Booking & Walk-in.");
 })->name('cashier.bookings.approve');
 
 Route::post('/assignments', function (Request $request) use ($assertActiveWorkspaceUser, $assignmentScheduleFromBooking) {
@@ -632,7 +823,7 @@ Route::post('/assignments', function (Request $request) use ($assertActiveWorksp
     ServiceProgress::create(['service_booking_id' => $booking->id, 'updated_by' => session('user_id'), 'status' => $status, 'note' => 'Ditugaskan Kasir ke '.$mechanic->name, 'progress_percent' => 0]);
     WorkshopNotification::create(['user_id' => $mechanic->id, 'type' => 'job_assigned', 'title' => 'Penugasan baru dari Kasir', 'body' => $booking->booking_code.' · '.$booking->customer_display_name]);
 
-    return back()->with('success', "{$booking->booking_code} ditugaskan ke {$mechanic->name}; job masuk ke akun Mekanik.");
+    return redirect()->route('workspace.section', 'booking')->with('success', "{$booking->booking_code} ditugaskan ke {$mechanic->name}; job masuk ke akun Mekanik.");
 })->name('assignments.store');
 
 Route::post('/manager/spare-parts', function (Request $request) use ($assertActiveWorkspaceUser, $notifyManagersAboutLowStock) {
@@ -688,6 +879,8 @@ Route::post('/manager/service-catalogs', function (Request $request) use ($asser
         if ($part->stock < ($data['spare_part_quantity'] ?? 0)) {
             throw ValidationException::withMessages(['spare_part_quantity' => 'Stok sparepart belum mencukupi untuk paket layanan ini.']);
         }
+    } else {
+        $data['spare_part_quantity'] = 0;
     }
     ServiceCatalog::create(array_merge($data, ['spare_part_quantity' => $data['spare_part_quantity'] ?? 0, 'is_active' => true]));
 
@@ -703,6 +896,20 @@ Route::post('/manager/service-catalogs/{serviceCatalog}/price', function (Reques
     return back()->with('success', 'Harga jasa '.$serviceCatalog->name.' berhasil diperbarui.');
 })->name('manager.service-catalogs.price');
 
+Route::delete('/manager/service-catalogs/{serviceCatalog}', function (ServiceCatalog $serviceCatalog) use ($assertActiveWorkspaceUser) {
+    $assertActiveWorkspaceUser();
+    abort_unless(session('account_role', session('role')) === 'manager', 403);
+
+    if (ServiceBooking::where('service_catalog_id', $serviceCatalog->id)->exists()
+        || ServiceWorkRequest::where('service_catalog_id', $serviceCatalog->id)->exists()) {
+        return back()->withErrors(['service' => 'Layanan sudah dipakai atau diajukan pada pekerjaan dan tidak dapat dihapus agar riwayat tetap utuh.']);
+    }
+
+    $serviceCatalog->delete();
+
+    return back()->with('success', 'Layanan '.$serviceCatalog->name.' berhasil dihapus.');
+})->name('manager.service-catalogs.delete');
+
 Route::post('/manager/spare-parts/{sparePart}/price', function (Request $request, SparePart $sparePart) use ($assertActiveWorkspaceUser) {
     $assertActiveWorkspaceUser();
     abort_unless(session('account_role', session('role')) === 'manager', 403);
@@ -711,6 +918,51 @@ Route::post('/manager/spare-parts/{sparePart}/price', function (Request $request
 
     return back()->with('success', 'Harga jual '.$sparePart->name.' berhasil diperbarui.');
 })->name('manager.spare-parts.price');
+
+Route::delete('/manager/spare-parts/{sparePart}', function (SparePart $sparePart) use ($assertActiveWorkspaceUser) {
+    $assertActiveWorkspaceUser();
+    abort_unless(session('account_role', session('role')) === 'manager', 403);
+
+    $deleteError = \Illuminate\Support\Facades\DB::transaction(function () use ($sparePart) {
+        $part = SparePart::query()->lockForUpdate()->findOrFail($sparePart->id);
+
+        if (ServicePartRequest::where('spare_part_id', $part->id)->exists()) {
+            return 'Sparepart sudah diajukan pada pekerjaan dan tidak dapat dihapus.';
+        }
+        if (ServiceWorkRequest::where('spare_part_id', $part->id)->exists()) {
+            return 'Sparepart sudah menjadi bagian dari usulan jasa dan tidak dapat dihapus.';
+        }
+        if (InvoiceItem::where('spare_part_id', $part->id)->exists()) {
+            return 'Sparepart sudah tercatat pada invoice dan tidak dapat dihapus agar riwayat tetap utuh.';
+        }
+        if (ServiceCatalog::where('spare_part_id', $part->id)->exists()) {
+            return 'Sparepart masih terhubung ke layanan. Hapus atau ubah layanan terkait terlebih dahulu.';
+        }
+
+        $movements = InventoryMovement::where('spare_part_id', $part->id)->get();
+        $hasOnlyOpeningMovement = $movements->count() === 1
+            && $movements->first()->type === 'stock_in'
+            && $movements->first()->note === 'Stok awal sparepart.'
+            && (int) $movements->first()->quantity === (int) $part->stock;
+
+        if ($movements->isNotEmpty() && ! $hasOnlyOpeningMovement) {
+            return 'Sparepart memiliki riwayat mutasi stok. Item tidak dapat dihapus agar riwayat tetap utuh.';
+        }
+
+        if ($hasOnlyOpeningMovement) {
+            $movements->first()->delete();
+        }
+        $part->delete();
+
+        return null;
+    });
+
+    if ($deleteError) {
+        return back()->withErrors(['inventory' => $deleteError]);
+    }
+
+    return back()->with('success', 'Sparepart '.$sparePart->name.' berhasil dihapus.');
+})->name('manager.spare-parts.delete');
 
 Route::post('/manager/pricing-rule', function (Request $request) use ($assertActiveWorkspaceUser) {
     $assertActiveWorkspaceUser();
@@ -809,17 +1061,55 @@ Route::post('/assignments/{assignment}/status', function (Request $request, Serv
         'delivery_scheduled_at' => ['nullable', 'date'],
     ]);
 
-    if ($data['status'] === 'Menunggu mekanik antar') {
+    if (in_array($data['status'], ['Menunggu mekanik antar', 'Mekanik menuju rumah'], true)) {
         abort_unless($assignment->booking->invoice?->status === 'paid', 422, 'Pengantaran hanya dapat dimulai setelah invoice lunas.');
     }
 
+    $booking = $assignment->booking;
+    if (in_array($data['status'], ['QC selesai', 'Sudah selesai'], true)) {
+        if ($booking->partRequests()->where('status', 'pending')->exists()) {
+            throw ValidationException::withMessages([
+                'status' => 'Tunggu keputusan Customer untuk semua permintaan sparepart sebelum menyelesaikan pemeriksaan akhir.',
+            ]);
+        }
+        if ($booking->serviceWorkRequests()->where('status', 'pending')->exists()) {
+            throw ValidationException::withMessages([
+                'status' => 'Tunggu persetujuan Customer atas usulan jasa servis sebelum menyelesaikan pemeriksaan akhir.',
+            ]);
+        }
+        if (! $booking->service_catalog_id && ! $booking->serviceWorkRequests()->whereIn('status', ['approved', 'recorded'])->exists()) {
+            throw ValidationException::withMessages([
+                'status' => 'Catat jasa pengerjaan dari katalog Manager sebelum menyelesaikan servis.',
+            ]);
+        }
+    }
+
+    $intermediateStatuses = match ([$booking->status, $data['status']]) {
+        ['Mekanik menuju lokasi', 'Sedang dikerjakan'] => ['Kendaraan dijemput', 'Sampai bengkel'],
+        ['Kendaraan dijemput', 'Sedang dikerjakan'],
+        ['Menunggu servis', 'Sedang dikerjakan'] => ['Sampai bengkel'],
+        ['Sedang dikerjakan', 'Sudah selesai'] => ['QC selesai'],
+        default => [],
+    };
     $assignmentUpdates = ['status' => $data['status']];
-    if ($data['status'] === 'Menunggu mekanik antar') {
+    if ($data['status'] === 'Mekanik menuju rumah') {
         $assignmentUpdates['delivery_scheduled_at'] = $data['delivery_scheduled_at'] ?? now();
     }
     $assignment->update($assignmentUpdates);
-    $assignment->booking->update(['status' => $data['status']]);
-    $booking = $assignment->booking;
+    $booking->update(['status' => $data['status']]);
+    foreach ($intermediateStatuses as $status) {
+        ServiceProgress::create([
+            'service_booking_id' => $assignment->service_booking_id,
+            'updated_by' => $assignment->mechanic_id,
+            'status' => $status,
+            'note' => match ($status) {
+                'Kendaraan dijemput' => 'Pembaruan jemput digabung saat job diteruskan ke servis.',
+                'Sampai bengkel' => 'Kendaraan tiba di bengkel sebelum servis dimulai.',
+                'QC selesai' => 'Pemeriksaan akhir diselesaikan saat servis ditandai selesai.',
+                default => null,
+            },
+        ]);
+    }
     ServiceProgress::create([
         'service_booking_id' => $assignment->service_booking_id,
         'updated_by' => $assignment->mechanic_id,
@@ -828,12 +1118,14 @@ Route::post('/assignments/{assignment}/status', function (Request $request, Serv
         'progress_percent' => $data['progress_percent'] ?? null,
     ]);
     if ($booking->user_id) {
-        $serviceFinished = $data['status'] === 'Sudah selesai';
+        $serviceFinished = in_array($data['status'], ['Sudah selesai', 'Selesai'], true);
         WorkshopNotification::create([
             'user_id' => $booking->user_id,
             'type' => 'booking_progress',
-            'title' => $serviceFinished ? 'Servis mobil selesai' : 'Progres servis diperbarui',
-            'body' => $serviceFinished ? $booking->booking_code.' · Mobil Anda sudah selesai dikerjakan.' : $booking->booking_code.' · '.$data['status'],
+            'title' => $data['status'] === 'Selesai' ? 'Pengantaran kendaraan selesai' : ($serviceFinished ? 'Servis mobil selesai' : 'Progres servis diperbarui'),
+            'body' => $data['status'] === 'Selesai'
+                ? $booking->booking_code.' · Kendaraan sudah diserahkan dan job selesai.'
+                : ($serviceFinished ? $booking->booking_code.' · Mobil Anda sudah selesai dikerjakan.' : $booking->booking_code.' · '.$data['status']),
         ]);
     }
     if ($data['status'] === 'Sudah selesai') {
@@ -848,6 +1140,201 @@ Route::post('/assignments/{assignment}/status', function (Request $request, Serv
     return back()->with('success', 'Status kendaraan berhasil diperbarui.');
 })->name('assignments.status');
 
+Route::post('/assignments/{assignment}/service-work-requests', function (Request $request, ServiceAssignment $assignment) use ($assertActiveWorkspaceUser) {
+    $mechanic = $assertActiveWorkspaceUser();
+    abort_unless($mechanic->role === 'mechanic' && session('account_role', session('role')) === 'mechanic', 403);
+    abort_unless($assignment->mechanic_id === $mechanic->id, 403);
+
+    $booking = $assignment->booking;
+    abort_unless(in_array($booking->status, ['Sedang dikerjakan', 'Sudah selesai'], true), 422, 'Usulan jasa hanya dapat dibuat saat servis dikerjakan atau sebelum invoice diterbitkan.');
+    abort_if($booking->invoice()->exists(), 422, 'Invoice sudah terbit; usulan jasa tidak dapat ditambahkan.');
+    abort_if($booking->service_catalog_id, 422, 'Customer sudah memilih jenis jasa untuk booking ini.');
+    abort_if(
+        $booking->serviceWorkRequests()->whereIn('status', ['pending', 'approved', 'recorded'])->exists(),
+        422,
+        'Masih ada usulan jasa yang menunggu keputusan atau sudah disetujui Customer.'
+    );
+
+    $data = $request->validate([
+        'service_catalog_id' => ['required', 'exists:service_catalogs,id'],
+        'diagnosis' => ['required', 'string', 'min:5', 'max:1000'],
+    ]);
+
+    $workRequest = \Illuminate\Support\Facades\DB::transaction(function () use ($data, $mechanic, $booking) {
+        $lockedBooking = ServiceBooking::query()->lockForUpdate()->findOrFail($booking->id);
+        abort_unless(in_array($lockedBooking->status, ['Sedang dikerjakan', 'Sudah selesai'], true), 422, 'Usulan jasa hanya dapat dibuat saat servis dikerjakan atau sebelum invoice diterbitkan.');
+        abort_if($lockedBooking->invoice()->exists(), 422, 'Invoice sudah terbit; usulan jasa tidak dapat ditambahkan.');
+        abort_if($lockedBooking->service_catalog_id, 422, 'Customer sudah memilih jenis jasa untuk booking ini.');
+        abort_if(
+            $lockedBooking->serviceWorkRequests()->whereIn('status', ['pending', 'approved', 'recorded'])->exists(),
+            422,
+            'Masih ada usulan jasa yang menunggu keputusan atau sudah disetujui Customer.'
+        );
+
+        $approvedPartRequests = $lockedBooking->partRequests()
+            ->where('status', 'approved')
+            ->lockForUpdate()
+            ->get();
+        $approvedPartIds = $approvedPartRequests->pluck('spare_part_id')->unique();
+        $catalogQuery = ServiceCatalog::query()
+            ->with('sparePart')
+            ->whereKey($data['service_catalog_id'])
+            ->where('is_active', true)
+            ->lockForUpdate();
+        if ($approvedPartIds->isNotEmpty()) {
+            $catalogQuery->whereIn('spare_part_id', $approvedPartIds);
+        } else {
+            $catalogQuery->whereNull('spare_part_id')->where('spare_part_quantity', 0);
+        }
+        $catalog = $catalogQuery->first();
+        if (! $catalog) {
+            throw ValidationException::withMessages([
+                'service_catalog_id' => $approvedPartIds->isNotEmpty()
+                    ? 'Pilih jasa yang Manager hubungkan dengan sparepart yang sudah disetujui Customer.'
+                    : 'Pilih jasa tanpa paket barang. Sparepart perlu diminta dan disetujui Customer secara terpisah.',
+            ]);
+        }
+        $part = $catalog->sparePart;
+        $approvedPartQuantity = $approvedPartRequests
+            ->where('spare_part_id', $catalog->spare_part_id)
+            ->sum('quantity');
+        if ($catalog->spare_part_quantity > $approvedPartQuantity) {
+            throw ValidationException::withMessages([
+                'service_catalog_id' => 'Sparepart paket belum disetujui Customer dalam jumlah yang cukup. Minta persetujuan sparepart terlebih dahulu.',
+            ]);
+        }
+
+        $lockedBooking->update([
+            'service_catalog_id' => $catalog->id,
+            'service' => $catalog->name,
+        ]);
+
+        return ServiceWorkRequest::create([
+            'service_booking_id' => $lockedBooking->id,
+            'mechanic_id' => $mechanic->id,
+            'service_catalog_id' => $catalog->id,
+            'service_name' => $catalog->name,
+            'diagnosis' => $data['diagnosis'],
+            'labor_price' => $catalog->labor_price,
+            'spare_part_id' => $part?->id,
+            'part_name' => $part?->name,
+            'quantity' => 0,
+            'unit_price' => 0,
+            'status' => 'recorded',
+        ]);
+    });
+
+    if ($booking->user_id) {
+        WorkshopNotification::create([
+            'user_id' => $booking->user_id,
+            'type' => 'service_recorded',
+            'title' => 'Jasa pengerjaan dicatat',
+            'body' => $booking->booking_code.' · '.$workRequest->service_name.' · Jasa Rp '.number_format((float) $workRequest->labor_price, 0, ',', '.').($workRequest->part_name ? ' · untuk '.$workRequest->part_name : ''),
+        ]);
+    }
+
+    return back()->with('success', 'Jasa pengerjaan dicatat dari katalog Manager dan akan masuk ke invoice.');
+})->name('assignments.service-work-requests.store');
+
+Route::post('/assignments/{assignment}/part-requests', function (Request $request, ServiceAssignment $assignment) use ($assertActiveWorkspaceUser) {
+    $mechanic = $assertActiveWorkspaceUser();
+    abort_unless($mechanic->role === 'mechanic' && session('account_role', session('role')) === 'mechanic', 403);
+    abort_unless($assignment->mechanic_id === $mechanic->id, 403);
+    $booking = $assignment->booking;
+    abort_unless($booking->status === 'Sedang dikerjakan', 422, 'Permintaan sparepart hanya dapat dibuat saat servis sedang dikerjakan.');
+
+    $data = $request->validate([
+        'spare_part_id' => ['required', 'exists:spare_parts,id'],
+        'quantity' => ['required', 'integer', 'min:1', 'max:100'],
+    ]);
+
+    $partRequest = \Illuminate\Support\Facades\DB::transaction(function () use ($data, $mechanic, $booking) {
+        $part = SparePart::query()->lockForUpdate()->findOrFail($data['spare_part_id']);
+        if ($part->stock < $data['quantity']) {
+            throw ValidationException::withMessages([
+                'quantity' => "Stok {$part->name} tersisa {$part->stock} {$part->unit}.",
+            ]);
+        }
+
+        return ServicePartRequest::create([
+            'service_booking_id' => $booking->id,
+            'mechanic_id' => $mechanic->id,
+            'spare_part_id' => $part->id,
+            'part_name' => $part->name,
+            'quantity' => $data['quantity'],
+            'unit_price' => $part->selling_price,
+            'status' => 'pending',
+        ]);
+    });
+
+    if ($booking->user_id) {
+        WorkshopNotification::create([
+            'user_id' => $booking->user_id,
+            'type' => 'part_approval',
+            'title' => 'Persetujuan sparepart diperlukan',
+            'body' => $booking->booking_code.' · '.$partRequest->part_name.' × '.$partRequest->quantity.' · Rp '.number_format((float) $partRequest->unit_price * $partRequest->quantity, 0, ',', '.'),
+        ]);
+    }
+
+    return back()->with('success', 'Permintaan sparepart dikirim kepada Customer.');
+})->name('assignments.part-requests.store');
+
+Route::post('/service-part-requests/{partRequest}/decision', function (Request $request, ServicePartRequest $partRequest) use ($assertActiveWorkspaceUser, $applyServicePartDecision, $notifyManagersAboutLowStock) {
+    $customer = $assertActiveWorkspaceUser();
+    abort_unless($customer->role === 'customer' && session('account_role', session('role')) === 'customer', 403);
+    abort_unless($partRequest->booking()->where('user_id', $customer->id)->exists(), 404);
+    $decision = $request->validate(['decision' => ['required', Rule::in(['approve', 'reject'])]])['decision'];
+
+    if (! $applyServicePartDecision($partRequest, $decision, $notifyManagersAboutLowStock)) {
+        return back()->with('status', 'Permintaan sparepart ini sudah pernah diputuskan.');
+    }
+
+    return back()->with('success', $decision === 'approve'
+        ? 'Sparepart disetujui. Stok sudah dicatat keluar dan biaya akan masuk ke invoice.'
+        : 'Sparepart ditolak. Mekanik dapat melanjutkan tanpa item ini atau mengajukan pengganti.');
+})->name('customer.part-requests.decision');
+
+Route::post('/booking-online/{booking:booking_code}/part-requests/{partRequest}/decision', function (Request $request, ServiceBooking $booking, ServicePartRequest $partRequest) use ($applyServicePartDecision, $notifyManagersAboutLowStock) {
+    abort_unless($booking->user_id === null && $partRequest->service_booking_id === $booking->id, 404);
+    $decision = $request->validate(['decision' => ['required', Rule::in(['approve', 'reject'])]])['decision'];
+
+    if (! $applyServicePartDecision($partRequest, $decision, $notifyManagersAboutLowStock)) {
+        return back()->with('status', 'Permintaan sparepart ini sudah pernah diputuskan.');
+    }
+
+    return back()->with('success', $decision === 'approve'
+        ? 'Sparepart disetujui. Stok sudah dicatat keluar dan biaya akan masuk ke invoice.'
+        : 'Sparepart ditolak. Mekanik dapat melanjutkan tanpa item ini atau mengajukan pengganti.');
+})->middleware('signed')->name('booking.guest-part-requests.decision');
+
+Route::post('/service-work-requests/{workRequest}/decision', function (Request $request, ServiceWorkRequest $workRequest) use ($assertActiveWorkspaceUser, $applyServiceWorkDecision, $notifyManagersAboutLowStock) {
+    $customer = $assertActiveWorkspaceUser();
+    abort_unless($customer->role === 'customer' && session('account_role', session('role')) === 'customer', 403);
+    abort_unless($workRequest->booking()->where('user_id', $customer->id)->exists(), 404);
+    $decision = $request->validate(['decision' => ['required', Rule::in(['approve', 'reject'])]])['decision'];
+
+    if (! $applyServiceWorkDecision($workRequest, $decision, $notifyManagersAboutLowStock)) {
+        return back()->with('status', 'Usulan jasa ini sudah pernah diputuskan.');
+    }
+
+    return back()->with('success', $decision === 'approve'
+        ? 'Jasa disetujui. Biaya jasa dan barang yang tertera akan masuk ke invoice.'
+        : 'Jasa ditolak. Mekanik dapat mengajukan pilihan lain.');
+})->name('customer.service-work-requests.decision');
+
+Route::post('/booking-online/{booking:booking_code}/service-work-requests/{workRequest}/decision', function (Request $request, ServiceBooking $booking, ServiceWorkRequest $workRequest) use ($applyServiceWorkDecision, $notifyManagersAboutLowStock) {
+    abort_unless($booking->user_id === null && $workRequest->service_booking_id === $booking->id, 404);
+    $decision = $request->validate(['decision' => ['required', Rule::in(['approve', 'reject'])]])['decision'];
+
+    if (! $applyServiceWorkDecision($workRequest, $decision, $notifyManagersAboutLowStock)) {
+        return back()->with('status', 'Usulan jasa ini sudah pernah diputuskan.');
+    }
+
+    return back()->with('success', $decision === 'approve'
+        ? 'Jasa disetujui. Biaya jasa dan barang yang tertera akan masuk ke invoice.'
+        : 'Jasa ditolak. Mekanik dapat mengajukan pilihan lain.');
+})->middleware('signed')->name('booking.guest-service-work-requests.decision');
+
 Route::get('/cashier/reports/export/{format}', function (Request $request, string $format) use ($assertActiveWorkspaceUser) {
     $assertActiveWorkspaceUser();
     abort_unless(session('account_role', session('role')) === 'cashier', 403);
@@ -858,20 +1345,27 @@ Route::get('/cashier/reports/export/{format}', function (Request $request, strin
         'end' => ['nullable', 'date', 'after_or_equal:start'],
     ]);
     $invoices = Invoice::query()
-        ->with('booking')
+        ->with(['booking', 'payments'])
         ->when($data['start'] ?? null, fn ($query, $start) => $query->whereDate('issued_at', '>=', $start))
         ->when($data['end'] ?? null, fn ($query, $end) => $query->whereDate('issued_at', '<=', $end))
         ->orderBy('issued_at')
         ->get();
     $period = ($data['start'] ?? 'Semua tanggal').' s.d. '.($data['end'] ?? 'hari ini');
+    $realPaidTotal = fn (Invoice $invoice) => $invoice->payments
+        ->where('status', 'paid')
+        ->where('method', '!=', 'demo')
+        ->sum('amount');
     $rows = $invoices->map(fn (Invoice $invoice) => [
         $invoice->invoice_number,
         optional($invoice->issued_at)->format('d-m-Y H:i') ?? '-',
         $invoice->booking?->customer_display_name ?? 'Customer',
         'Rp '.number_format((float) $invoice->grand_total, 0, ',', '.'),
-        'Rp '.number_format((float) $invoice->paid_total, 0, ',', '.'),
-        $invoice->status === 'paid' ? 'Lunas' : 'Belum lunas',
+        'Rp '.number_format((float) $realPaidTotal($invoice), 0, ',', '.'),
+        $invoice->payments->contains(fn (Payment $payment) => $payment->method === 'demo' && $payment->status === 'paid')
+            ? 'Lunas (DEMO)'
+            : ($invoice->status === 'paid' ? 'Lunas' : 'Belum lunas'),
     ]);
+    $totalReceived = $invoices->sum($realPaidTotal);
     $filename = 'laporan-kasir-'.now()->format('Ymd-His');
 
     if ($format === 'excel') {
@@ -891,7 +1385,7 @@ Route::get('/cashier/reports/export/{format}', function (Request $request, strin
     $pdfLines = array_merge(
         ['LAPORAN KASIR', 'Periode: '.$period, ''],
         $rows->map(fn ($row) => implode(' | ', $row))->all(),
-        ['', 'Total tagihan: Rp '.number_format((float) $invoices->sum('grand_total'), 0, ',', '.'), 'Total diterima: Rp '.number_format((float) $invoices->sum('paid_total'), 0, ',', '.')]
+        ['', 'Total tagihan: Rp '.number_format((float) $invoices->sum('grand_total'), 0, ',', '.'), 'Total diterima (tanpa DEMO): Rp '.number_format((float) $totalReceived, 0, ',', '.')]
     );
     $pdfEscape = fn (string $text) => str_replace(['\\', '(', ')'], ['\\\\', '\\(', '\\)'], preg_replace('/[^\x20-\x7E]/', '?', $text));
     $stream = "BT\n/F1 15 Tf\n";
@@ -932,53 +1426,156 @@ Route::post('/invoices', function (Request $request) use ($assertActiveWorkspace
     $data = $request->validate([
         'service_booking_id' => ['required', 'exists:service_bookings,id'],
         'service_catalog_id' => ['nullable', 'exists:service_catalogs,id'],
-        'labor_total' => ['nullable', 'numeric', 'min:0'],
-        'parts_total' => ['nullable', 'numeric', 'min:0'],
-        'discount_total' => ['nullable', 'numeric', 'min:0'],
     ]);
 
     $booking = ServiceBooking::with('serviceCatalog.sparePart')->findOrFail($data['service_booking_id']);
-    $selectedCatalog = ! empty($data['service_catalog_id'])
-        ? ServiceCatalog::with('sparePart')->whereKey($data['service_catalog_id'])->where('is_active', true)->firstOrFail()
-        : null;
+    $selectedCatalog = null;
+    if (! empty($data['service_catalog_id'])) {
+        $catalogQuery = ServiceCatalog::with('sparePart')->whereKey($data['service_catalog_id']);
+        if ((int) $booking->service_catalog_id !== (int) $data['service_catalog_id']) {
+            $catalogQuery->where('is_active', true);
+        }
+        $selectedCatalog = $catalogQuery->firstOrFail();
+    }
+    if ($booking->service_catalog_id && $selectedCatalog && (int) $booking->service_catalog_id !== (int) $selectedCatalog->id) {
+        throw ValidationException::withMessages([
+            'service_catalog_id' => 'Gunakan layanan yang dipilih customer. Perubahan layanan perlu dikonfirmasi customer.',
+        ]);
+    }
     abort_if($booking->invoice, 422, 'Invoice booking ini sudah dibuat.');
-    abort_unless($booking->booking_source === 'offline' || in_array($booking->status, ['Sudah selesai', 'Menunggu mekanik antar', 'Mekanik menuju rumah', 'Kendaraan diantar'], true), 422, 'Invoice hanya dapat dibuat setelah pekerjaan servis selesai.');
+    abort_unless(in_array($booking->status, ['Sudah selesai', 'Menunggu mekanik antar', 'Mekanik menuju rumah', 'Kendaraan diantar'], true), 422, 'Invoice hanya dapat dibuat setelah pekerjaan servis selesai.');
+    abort_if($booking->partRequests()->where('status', 'pending')->exists(), 422, 'Invoice belum dapat dibuat selama ada permintaan sparepart yang menunggu keputusan Customer.');
+    abort_if($booking->serviceWorkRequests()->where('status', 'pending')->exists(), 422, 'Invoice belum dapat dibuat selama usulan jasa menunggu keputusan Customer.');
     $cashier = User::where('email', session('user_email'))->first();
     $pricingRule = WorkshopPricingRule::where('is_active', true)->latest()->first()
         ?? new WorkshopPricingRule(['pickup_delivery_fee' => 30000, 'discount_type' => 'none', 'discount_value' => 0]);
-    $invoice = \Illuminate\Support\Facades\DB::transaction(function () use ($booking, $data, $cashier, $pricingRule, $selectedCatalog) {
-        $catalog = $selectedCatalog ?? $booking->serviceCatalog;
-        if ($catalog && $booking->service_catalog_id !== $catalog->id) {
-            $booking->update(['service_catalog_id' => $catalog->id, 'service' => $catalog->name]);
+    $invoice = \Illuminate\Support\Facades\DB::transaction(function () use ($booking, $cashier, $pricingRule, $selectedCatalog) {
+        $approvedServiceWorkRequest = ServiceWorkRequest::query()
+            ->where('service_booking_id', $booking->id)
+            ->whereIn('status', ['approved', 'recorded'])
+            ->whereNull('invoice_id')
+            ->lockForUpdate()
+            ->first();
+        $lockedBooking = ServiceBooking::query()->lockForUpdate()->findOrFail($booking->id);
+        abort_if($lockedBooking->invoice, 422, 'Invoice booking ini sudah dibuat.');
+        $catalog = $selectedCatalog ?? $lockedBooking->serviceCatalog;
+        if (! $catalog || (! $lockedBooking->service_catalog_id && ! $approvedServiceWorkRequest)) {
+            throw ValidationException::withMessages([
+                'service_catalog_id' => 'Mekanik harus mencatat jasa pengerjaan dari katalog Manager sebelum invoice dibuat.',
+            ]);
         }
-        $laborTotal = $catalog ? (float) $catalog->labor_price : (float) ($data['labor_total'] ?? 0);
-        $partsTotal = $catalog ? 0 : (float) ($data['parts_total'] ?? 0);
-        $part = null;
-        if ($catalog?->spare_part_id && $catalog->spare_part_quantity > 0) {
+        if ($approvedServiceWorkRequest && (int) $approvedServiceWorkRequest->service_catalog_id !== (int) $catalog->id) {
+            throw ValidationException::withMessages([
+                'service_catalog_id' => 'Invoice harus memakai jasa pengerjaan yang dicatat Mekanik.',
+            ]);
+        }
+
+        $approvedPartRequests = ServicePartRequest::query()
+            ->where('service_booking_id', $lockedBooking->id)
+            ->where('status', 'approved')
+            ->whereNull('invoice_id')
+            ->lockForUpdate()
+            ->get();
+        $laborTotal = $approvedServiceWorkRequest
+            ? (float) $approvedServiceWorkRequest->labor_price
+            : (float) $catalog->labor_price;
+        $laborDescription = $approvedServiceWorkRequest?->service_name ?? $catalog->name;
+        $partsTotal = 0;
+        $partsTotal += $approvedPartRequests->sum(fn (ServicePartRequest $partRequest) => (float) $partRequest->unit_price * $partRequest->quantity);
+        $packagePart = null;
+        if ($approvedServiceWorkRequest) {
+            if ($approvedServiceWorkRequest->spare_part_id && $approvedServiceWorkRequest->quantity > 0) {
+                $packagePart = [
+                    'id' => $approvedServiceWorkRequest->spare_part_id,
+                    'name' => $approvedServiceWorkRequest->part_name,
+                    'quantity' => $approvedServiceWorkRequest->quantity,
+                    'unit_price' => (float) $approvedServiceWorkRequest->unit_price,
+                ];
+            }
+        } elseif ($catalog->spare_part_id && $catalog->spare_part_quantity > 0) {
             $part = SparePart::whereKey($catalog->spare_part_id)->lockForUpdate()->firstOrFail();
-            if ($part->stock < $catalog->spare_part_quantity) throw ValidationException::withMessages(['service_booking_id' => 'Stok sparepart tidak mencukupi untuk menerbitkan invoice.']);
-            $partsTotal = $part->selling_price * $catalog->spare_part_quantity;
+            if ($part->stock < $catalog->spare_part_quantity) {
+                throw ValidationException::withMessages(['service_booking_id' => 'Stok sparepart tidak mencukupi untuk menerbitkan invoice.']);
+            }
+            $packagePart = [
+                'id' => $part->id,
+                'name' => $part->name,
+                'quantity' => $catalog->spare_part_quantity,
+                'unit_price' => (float) $part->selling_price,
+            ];
             $part->decrement('stock', $catalog->spare_part_quantity);
-            InventoryMovement::create(['spare_part_id' => $part->id, 'created_by' => $cashier?->id, 'type' => 'stock_out', 'quantity' => $catalog->spare_part_quantity, 'note' => 'Dipakai untuk '.$booking->booking_code]);
+            InventoryMovement::create([
+                'spare_part_id' => $part->id,
+                'created_by' => $cashier?->id,
+                'type' => 'stock_out',
+                'quantity' => $catalog->spare_part_quantity,
+                'note' => 'Dipakai untuk '.$lockedBooking->booking_code,
+            ]);
         }
-        $pickupFee = $booking->pickup_type === 'pickup' ? (float) $pricingRule->pickup_delivery_fee : 0;
+        if ($packagePart) {
+            $packagePart['line_total'] = $packagePart['unit_price'] * $packagePart['quantity'];
+            $partsTotal += $packagePart['line_total'];
+        }
+        $pickupFee = $lockedBooking->pickup_type === 'pickup' ? (float) $pricingRule->pickup_delivery_fee : 0;
         $subtotal = $laborTotal + $partsTotal + $pickupFee;
-        $discount = $catalog ? $pricingRule->discountFor($subtotal) : (float) ($data['discount_total'] ?? 0);
+        $discount = $pricingRule->discountFor($subtotal);
         $invoice = Invoice::create([
-        'invoice_number' => 'INV-'.now()->format('ymd-His').'-'.Str::upper(Str::random(3)),
-        'service_booking_id' => $booking->id,
-        'cashier_id' => $cashier?->id,
-        'labor_total' => $laborTotal,
-        'parts_total' => $partsTotal,
-        'pickup_delivery_fee' => $pickupFee,
-        'discount_total' => $discount,
-        'grand_total' => max(0, $subtotal - $discount),
-        'status' => 'unpaid',
-        'issued_at' => now(),
+            'invoice_number' => 'INV-'.now()->format('ymd-His').'-'.Str::upper(Str::random(3)),
+            'service_booking_id' => $lockedBooking->id,
+            'cashier_id' => $cashier?->id,
+            'labor_total' => $laborTotal,
+            'parts_total' => $partsTotal,
+            'pickup_delivery_fee' => $pickupFee,
+            'discount_total' => $discount,
+            'grand_total' => max(0, $subtotal - $discount),
+            'status' => 'unpaid',
+            'issued_at' => now(),
         ]);
-        InvoiceItem::create(['invoice_id' => $invoice->id, 'type' => 'labor', 'description' => $booking->service, 'quantity' => 1, 'unit_price' => $laborTotal, 'line_total' => $laborTotal]);
-        if ($part) InvoiceItem::create(['invoice_id' => $invoice->id, 'spare_part_id' => $part->id, 'type' => 'part', 'description' => $part->name, 'quantity' => $catalog->spare_part_quantity, 'unit_price' => $part->selling_price, 'line_total' => $partsTotal]);
-        if ($pickupFee > 0) InvoiceItem::create(['invoice_id' => $invoice->id, 'type' => 'delivery', 'description' => 'Antar jemput kendaraan', 'quantity' => 1, 'unit_price' => $pickupFee, 'line_total' => $pickupFee]);
+        InvoiceItem::create([
+            'invoice_id' => $invoice->id,
+            'type' => 'labor',
+            'description' => $laborDescription,
+            'quantity' => 1,
+            'unit_price' => $laborTotal,
+            'line_total' => $laborTotal,
+        ]);
+        if ($packagePart) {
+            InvoiceItem::create([
+                'invoice_id' => $invoice->id,
+                'spare_part_id' => $packagePart['id'],
+                'type' => 'part',
+                'description' => $packagePart['name'],
+                'quantity' => $packagePart['quantity'],
+                'unit_price' => $packagePart['unit_price'],
+                'line_total' => $packagePart['line_total'],
+            ]);
+        }
+        foreach ($approvedPartRequests as $partRequest) {
+            InvoiceItem::create([
+                'invoice_id' => $invoice->id,
+                'spare_part_id' => $partRequest->spare_part_id,
+                'type' => 'part',
+                'description' => $partRequest->part_name,
+                'quantity' => $partRequest->quantity,
+                'unit_price' => $partRequest->unit_price,
+                'line_total' => (float) $partRequest->unit_price * $partRequest->quantity,
+            ]);
+            $partRequest->update(['invoice_id' => $invoice->id]);
+        }
+        if ($approvedServiceWorkRequest) {
+            $approvedServiceWorkRequest->update(['invoice_id' => $invoice->id]);
+        }
+        if ($pickupFee > 0) {
+            InvoiceItem::create([
+                'invoice_id' => $invoice->id,
+                'type' => 'delivery',
+                'description' => 'Antar jemput kendaraan',
+                'quantity' => 1,
+                'unit_price' => $pickupFee,
+                'line_total' => $pickupFee,
+            ]);
+        }
+
         return $invoice;
     });
     if ($booking->user_id) {
@@ -1056,29 +1653,52 @@ Route::post('/invoices/{invoice}/payments', function (Request $request, Invoice 
     $assertActiveWorkspaceUser();
     abort_unless(session('account_role', session('role')) === 'cashier', 403);
     $data = $request->validate(['method' => ['required', 'in:cash,transfer,qris,debit,credit,dp,installment'], 'amount' => ['required', 'numeric', 'min:1'], 'reference_number' => ['nullable', 'string', 'max:100']]);
-    $invoice->refresh();
-    $remaining = max(0, (float) $invoice->grand_total - (float) $invoice->paid_total);
-    if ($invoice->status === 'paid' || $remaining <= 0) {
-        return back()->with('status', 'Invoice ini sudah lunas; pembayaran tidak perlu dicatat lagi.');
-    }
-    if ((float) $data['amount'] > $remaining) {
-        return back()->withInput()->withErrors(['amount' => 'Nominal melebihi sisa tagihan Rp '.number_format($remaining, 0, ',', '.').'.']);
-    }
     $cashier = User::where('email', session('user_email'))->first();
-    Payment::create(['invoice_id' => $invoice->id, 'received_by' => $cashier?->id, 'method' => $data['method'], 'amount' => $data['amount'], 'status' => 'paid', 'reference_number' => $data['reference_number'] ?? null, 'paid_at' => now()]);
-    $paidTotal = $invoice->payments()->where('status', 'paid')->sum('amount');
-    $invoice->update(['paid_total' => $paidTotal, 'status' => $paidTotal >= $invoice->grand_total ? 'paid' : 'partial']);
-    $releaseVehicleAfterPayment($invoice->fresh());
-    if ($invoice->booking->user_id) {
-        WorkshopNotification::create(['user_id' => $invoice->booking->user_id, 'type' => 'payment_recorded', 'title' => 'Pembayaran berhasil dicatat', 'body' => $invoice->invoice_number.' · '.($paidTotal >= $invoice->grand_total ? 'Lunas' : 'Pembayaran sebagian')]);
-    }
+    \Illuminate\Support\Facades\DB::transaction(function () use ($invoice, $data, $cashier, $releaseVehicleAfterPayment) {
+        $lockedInvoice = Invoice::query()->lockForUpdate()->findOrFail($invoice->id);
+        $remaining = max(0, (float) $lockedInvoice->grand_total - (float) $lockedInvoice->paid_total);
+        if ($lockedInvoice->status === 'paid' || $remaining <= 0) {
+            throw ValidationException::withMessages(['amount' => 'Invoice ini sudah lunas; pembayaran tidak perlu dicatat lagi.']);
+        }
+        if ($lockedInvoice->payments()->where('status', 'pending')->exists()) {
+            throw ValidationException::withMessages(['payment' => 'Ada pembayaran yang masih diproses. Tunggu statusnya sebelum mencatat pembayaran lain.']);
+        }
+        if ((float) $data['amount'] > $remaining) {
+            throw ValidationException::withMessages(['amount' => 'Nominal melebihi sisa tagihan Rp '.number_format($remaining, 0, ',', '.').'.']);
+        }
+
+        Payment::create([
+            'invoice_id' => $lockedInvoice->id,
+            'received_by' => $cashier?->id,
+            'method' => $data['method'],
+            'amount' => $data['amount'],
+            'status' => 'paid',
+            'reference_number' => $data['reference_number'] ?? null,
+            'paid_at' => now(),
+        ]);
+        $paidTotal = $lockedInvoice->payments()->where('status', 'paid')->sum('amount');
+        $lockedInvoice->update([
+            'paid_total' => $paidTotal,
+            'status' => $paidTotal >= $lockedInvoice->grand_total ? 'paid' : 'partial',
+        ]);
+        $releaseVehicleAfterPayment($lockedInvoice->fresh());
+        if ($lockedInvoice->booking->user_id) {
+            WorkshopNotification::create([
+                'user_id' => $lockedInvoice->booking->user_id,
+                'type' => 'payment_recorded',
+                'title' => 'Pembayaran berhasil dicatat',
+                'body' => $lockedInvoice->invoice_number.' · '.($paidTotal >= $lockedInvoice->grand_total ? 'Lunas' : 'Pembayaran sebagian'),
+            ]);
+        }
+    });
 
     return back()->with('success', 'Pembayaran berhasil dicatat.');
 })->name('payments.store');
 
 Route::post('/payments/{payment}/confirm', function (Payment $payment) use ($assertActiveWorkspaceUser, $releaseVehicleAfterPayment) {
-    $cashier = $assertActiveWorkspaceUser();
+    $verifier = $assertActiveWorkspaceUser();
     abort_unless(session('account_role', session('role')) === 'cashier', 403);
+    abort_unless($payment->method !== 'midtrans', 422, 'Pembayaran Midtrans hanya dapat dikonfirmasi oleh notifikasi gateway.');
     abort_unless($payment->status === 'pending', 422, 'Pengajuan pembayaran ini sudah diproses.');
 
     $invoice = $payment->invoice()->lockForUpdate()->firstOrFail();
@@ -1087,7 +1707,7 @@ Route::post('/payments/{payment}/confirm', function (Payment $payment) use ($ass
         return back()->withErrors(['payment' => 'Nominal pengajuan melebihi sisa tagihan. Periksa transaksi sebelum mengonfirmasi.']);
     }
 
-    $payment->update(['status' => 'paid', 'received_by' => $cashier->id, 'paid_at' => now()]);
+    $payment->update(['status' => 'paid', 'received_by' => $verifier->id, 'paid_at' => now()]);
     $paidTotal = $invoice->payments()->where('status', 'paid')->sum('amount');
     $invoice->update(['paid_total' => $paidTotal, 'status' => $paidTotal >= $invoice->grand_total ? 'paid' : 'partial']);
     $releaseVehicleAfterPayment($invoice->fresh());
@@ -1097,6 +1717,100 @@ Route::post('/payments/{payment}/confirm', function (Payment $payment) use ($ass
 
     return back()->with('success', 'Pembayaran sudah diverifikasi dan dicatat.');
 })->name('payments.confirm');
+
+Route::get('/payments/{payment}/proof', function (Payment $payment) use ($assertActiveWorkspaceUser) {
+    $assertActiveWorkspaceUser();
+    abort_unless(session('account_role', session('role')) === 'cashier', 403);
+    abort_unless($payment->proof_path && Storage::disk('local')->exists($payment->proof_path), 404);
+
+    return Storage::disk('local')->response($payment->proof_path);
+})->name('payments.proof');
+
+Route::post('/invoices/{invoice}/customer-pickup', function (Invoice $invoice) use ($assertActiveWorkspaceUser) {
+    $cashier = $assertActiveWorkspaceUser();
+    abort_unless($cashier->role === 'cashier' && session('account_role', session('role')) === 'cashier', 403);
+
+    $booking = \Illuminate\Support\Facades\DB::transaction(function () use ($invoice, $cashier) {
+        $lockedInvoice = Invoice::query()->lockForUpdate()->findOrFail($invoice->id);
+        abort_unless($lockedInvoice->status === 'paid', 422, 'Serah-terima hanya dapat dikonfirmasi setelah invoice lunas.');
+
+        $booking = ServiceBooking::query()->lockForUpdate()->findOrFail($lockedInvoice->service_booking_id);
+        abort_unless(
+            $booking->pickup_type === 'self' && $booking->status === 'Siap diambil customer',
+            422,
+            'Kendaraan belum siap untuk dikonfirmasi pengambilannya.',
+        );
+
+        $booking->update(['status' => 'Sudah diambil customer']);
+        ServiceProgress::create([
+            'service_booking_id' => $booking->id,
+            'updated_by' => $cashier->id,
+            'status' => 'Sudah diambil customer',
+            'note' => 'Kendaraan diserahkan kepada Customer oleh Kasir.',
+            'progress_percent' => 100,
+        ]);
+
+        return $booking;
+    });
+
+    return back()->with('success', "Serah-terima {$booking->booking_code} dikonfirmasi.");
+})->name('cashier.customer-pickup.confirm');
+
+Route::post('/customer/invoices/{invoice}/demo-payments', function (Request $request, Invoice $invoice) use ($isPaymentDemoEnabled, $releaseVehicleAfterPayment) {
+    abort_unless($isPaymentDemoEnabled(), 404);
+
+    $user = User::where('email', session('user_email'))->first();
+    if (! $user || ! $user->is_active) {
+        return redirect()->route('login')->with('status', 'Silakan masuk untuk mencoba simulasi pembayaran.');
+    }
+    if ($user->role !== 'customer') {
+        return redirect()->route('dashboard')->with('status', 'Simulasi pembayaran hanya tersedia untuk akun customer.');
+    }
+    if ($invoice->booking->user_id !== $user->id) {
+        return redirect()->route('workspace.section', 'invoice')->with('status', 'Invoice ini bukan milik akun Anda.');
+    }
+
+    $data = $request->validate(['amount' => ['required', 'integer', 'min:1']]);
+    \Illuminate\Support\Facades\DB::transaction(function () use ($invoice, $data, $releaseVehicleAfterPayment) {
+        $lockedInvoice = Invoice::query()->lockForUpdate()->findOrFail($invoice->id);
+        $remaining = max(0, (int) round((float) $lockedInvoice->grand_total - (float) $lockedInvoice->paid_total));
+        if ($lockedInvoice->status === 'paid' || $remaining === 0) {
+            throw ValidationException::withMessages(['payment' => 'Invoice ini sudah lunas.']);
+        }
+        if ((int) $data['amount'] > $remaining) {
+            throw ValidationException::withMessages([
+                'amount' => 'Nominal melebihi sisa tagihan Rp '.number_format($remaining, 0, ',', '.').'.',
+            ]);
+        }
+        if ($lockedInvoice->payments()->where('status', 'pending')->exists()) {
+            throw ValidationException::withMessages(['payment' => 'Masih ada pembayaran yang sedang diproses untuk invoice ini.']);
+        }
+
+        Payment::create([
+            'invoice_id' => $lockedInvoice->id,
+            'method' => 'demo',
+            'amount' => (int) $data['amount'],
+            'status' => 'paid',
+            'paid_at' => now(),
+        ]);
+        $paidTotal = $lockedInvoice->payments()->where('status', 'paid')->sum('amount');
+        $lockedInvoice->update([
+            'paid_total' => $paidTotal,
+            'status' => $paidTotal >= $lockedInvoice->grand_total ? 'paid' : 'partial',
+        ]);
+        $releaseVehicleAfterPayment($lockedInvoice->fresh());
+        if ($lockedInvoice->booking->user_id) {
+            WorkshopNotification::create([
+                'user_id' => $lockedInvoice->booking->user_id,
+                'type' => 'demo_payment',
+                'title' => 'Pembayaran DEMO disimulasikan',
+                'body' => $lockedInvoice->invoice_number.' · '.($paidTotal >= $lockedInvoice->grand_total ? 'Alur lunas DEMO' : 'Pembayaran sebagian DEMO'),
+            ]);
+        }
+    });
+
+    return back()->with('success', 'Simulasi pembayaran DEMO berhasil. Status invoice diperbarui untuk mencoba alur berikutnya; tidak ada uang sungguhan yang diterima.');
+})->name('customer.demo-payments.store');
 
 Route::post('/customer/invoices/{invoice}/payments', function (Request $request, Invoice $invoice) {
     $user = User::where('email', session('user_email'))->first();
@@ -1109,28 +1823,187 @@ Route::post('/customer/invoices/{invoice}/payments', function (Request $request,
     if ($invoice->booking->user?->email !== session('user_email')) {
         return redirect()->route('workspace.section', 'invoice')->with('status', 'Invoice ini bukan milik akun Anda.');
     }
-    $data = $request->validate(['method' => ['required', 'in:transfer,qris'], 'amount' => ['required', 'numeric', 'min:1'], 'reference_number' => ['nullable', 'string', 'max:100']]);
-    $invoice->refresh();
-    $remaining = max(0, (float) $invoice->grand_total - (float) $invoice->paid_total);
-    if ($invoice->status === 'paid' || $remaining <= 0) {
-        return back()->with('status', 'Invoice ini sudah lunas; pembayaran tidak perlu dilakukan lagi.');
+    $gateway = app(MidtransSnapGateway::class);
+    if (! $gateway->isConfigured()) {
+        return back()->withErrors(['payment' => 'Checkout online belum aktif. Silakan hubungi Kasir untuk pembayaran langsung di bengkel.']);
     }
-    if ((float) $data['amount'] > $remaining) {
-        return back()->withInput()->withErrors(['amount' => 'Nominal melebihi sisa tagihan Rp '.number_format($remaining, 0, ',', '.').'.']);
-    }
-    if ($invoice->payments()->where('status', 'pending')->exists()) {
-        return back()->with('status', 'Pengajuan pembayaran sedang menunggu verifikasi Kasir.');
-    }
-    Payment::create(['invoice_id' => $invoice->id, 'method' => $data['method'], 'amount' => $data['amount'], 'status' => 'pending', 'reference_number' => $data['reference_number'] ?? null]);
-    User::where('role', 'cashier')->get()->each(fn (User $cashier) => WorkshopNotification::create([
-        'user_id' => $cashier->id,
-        'type' => 'payment_verification',
-        'title' => 'Pembayaran perlu diverifikasi',
-        'body' => $invoice->invoice_number.' · '.strtoupper($data['method']).' Rp '.number_format($data['amount'], 0, ',', '.'),
-    ]));
+    $data = $request->validate(['amount' => ['required', 'integer', 'min:1']]);
 
-    return back()->with('success', 'Pengajuan pembayaran dikirim. Invoice tetap menunggu sampai Kasir memverifikasi dana masuk.');
+    $payment = \Illuminate\Support\Facades\DB::transaction(function () use ($invoice, $data) {
+        $lockedInvoice = Invoice::query()->lockForUpdate()->findOrFail($invoice->id);
+        $remaining = max(0, (int) round((float) $lockedInvoice->grand_total - (float) $lockedInvoice->paid_total));
+        if ($lockedInvoice->status === 'paid' || $remaining === 0) {
+            throw ValidationException::withMessages(['payment' => 'Invoice ini sudah lunas.']);
+        }
+        if ((int) $data['amount'] > $remaining) {
+            throw ValidationException::withMessages([
+                'amount' => 'Nominal melebihi sisa tagihan Rp '.number_format($remaining, 0, ',', '.').'.',
+            ]);
+        }
+
+        $pendingPayment = $lockedInvoice->payments()
+            ->where('status', 'pending')
+            ->lockForUpdate()
+            ->first();
+        if ($pendingPayment) {
+            if ($pendingPayment->method === 'midtrans' && $pendingPayment->gateway_redirect_url) {
+                return $pendingPayment;
+            }
+            throw ValidationException::withMessages(['payment' => 'Masih ada pembayaran yang sedang diproses untuk invoice ini.']);
+        }
+
+        $payment = Payment::create([
+            'invoice_id' => $lockedInvoice->id,
+            'method' => 'midtrans',
+            'amount' => (int) $data['amount'],
+            'status' => 'pending',
+        ]);
+        $payment->update([
+            'gateway_order_id' => 'KG-'.$lockedInvoice->id.'-'.$payment->id.'-'.Str::upper(Str::random(8)),
+        ]);
+
+        return $payment;
+    });
+
+    if ($payment->gateway_redirect_url) {
+        return redirect()->away($payment->gateway_redirect_url);
+    }
+
+    try {
+        $redirectUrl = $gateway->createCheckout($payment, $invoice->loadMissing('booking.user'));
+    } catch (\RuntimeException $exception) {
+        $payment->update(['status' => 'failed', 'gateway_status' => 'checkout_creation_failed']);
+        report($exception);
+
+        return back()->withErrors(['payment' => 'Checkout Midtrans gagal dibuat. Coba kembali atau hubungi Kasir.']);
+    }
+
+    $payment->update([
+        'gateway_redirect_url' => $redirectUrl,
+        'gateway_status' => 'created',
+    ]);
+
+    return redirect()->away($redirectUrl);
 })->name('customer.payments.store');
+
+Route::post('/payments/midtrans/notification', function (Request $request) use ($releaseVehicleAfterPayment) {
+    $gateway = app(MidtransSnapGateway::class);
+    if (! $gateway->isConfigured()) {
+        return response()->json(['message' => 'Payment gateway is not configured.'], 503);
+    }
+
+    $notification = $request->all();
+    if (! $gateway->hasValidNotificationSignature($notification)) {
+        return response()->json(['message' => 'Invalid notification signature.'], 403);
+    }
+
+    $orderId = $notification['order_id'];
+    $payment = Payment::query()->where('gateway_order_id', $orderId)->first();
+    if (! $payment || $payment->method !== 'midtrans') {
+        return response()->json(['message' => 'Payment order was not found.'], 404);
+    }
+
+    try {
+        $status = $gateway->getTransactionStatus($orderId);
+    } catch (\RuntimeException $exception) {
+        report($exception);
+
+        return response()->json(['message' => 'Could not verify transaction status.'], 503);
+    }
+
+    $expectedAmountCents = (int) round((float) $payment->amount * 100);
+    if (
+        ($status['order_id'] ?? null) !== $orderId
+        || (string) ($status['status_code'] ?? '') !== '200'
+        || ($status['currency'] ?? null) !== 'IDR'
+        || ! is_numeric($status['gross_amount'] ?? null)
+        || (int) round((float) $status['gross_amount'] * 100) !== $expectedAmountCents
+    ) {
+        return response()->json(['message' => 'Transaction details did not match the invoice.'], 422);
+    }
+
+    $transactionStatus = strtolower((string) ($status['transaction_status'] ?? ''));
+    $fraudStatus = strtolower((string) ($status['fraud_status'] ?? ''));
+    $paid = $transactionStatus === 'settlement'
+        || ($transactionStatus === 'capture' && $fraudStatus === 'accept');
+    $failed = in_array($transactionStatus, ['deny', 'cancel', 'expire', 'failure'], true);
+    $reversalStatus = in_array($transactionStatus, ['deny', 'cancel', 'expire', 'failure', 'refund', 'chargeback'], true);
+    $partialAdjustmentStatus = in_array($transactionStatus, ['partial_refund', 'partial_chargeback'], true);
+
+    \Illuminate\Support\Facades\DB::transaction(function () use ($payment, $status, $transactionStatus, $paid, $failed, $reversalStatus, $partialAdjustmentStatus, $releaseVehicleAfterPayment) {
+        $lockedPayment = Payment::query()->lockForUpdate()->findOrFail($payment->id);
+        $invoice = Invoice::query()->lockForUpdate()->findOrFail($lockedPayment->invoice_id);
+        $gatewayFields = [
+            'gateway_status' => $transactionStatus,
+            'gateway_transaction_id' => $status['transaction_id'] ?? $lockedPayment->gateway_transaction_id,
+        ];
+        $notifyForReview = function (string $type, string $title) use ($invoice, $lockedPayment): void {
+            $recipients = User::query()->whereIn('role', ['manager', 'cashier'])->get();
+            if ($invoice->booking->user_id) {
+                $recipients->push($invoice->booking->user);
+            }
+            $recipients->unique('id')->each(fn (User $recipient) => WorkshopNotification::create([
+                'user_id' => $recipient->id,
+                'type' => $type,
+                'title' => $title,
+                'body' => $invoice->invoice_number.' · Periksa transaksi Midtrans Rp '.number_format((float) $lockedPayment->amount, 0, ',', '.').'.',
+            ]));
+        };
+
+        if ($paid && $lockedPayment->status !== 'reversed') {
+            $alreadyPaid = $lockedPayment->status === 'paid';
+            $lockedPayment->update(array_merge($gatewayFields, [
+                'status' => 'paid',
+                'reference_number' => $status['transaction_id'] ?? $lockedPayment->reference_number,
+                'paid_at' => $lockedPayment->paid_at ?? now(),
+            ]));
+
+            if (! $alreadyPaid) {
+                $paidTotal = (float) $invoice->payments()->where('status', 'paid')->sum('amount');
+                $invoice->update([
+                    'paid_total' => $paidTotal,
+                    'status' => $paidTotal >= (float) $invoice->grand_total ? 'paid' : 'partial',
+                ]);
+                $releaseVehicleAfterPayment($invoice->fresh());
+
+                if ($invoice->booking->user_id) {
+                    WorkshopNotification::create([
+                        'user_id' => $invoice->booking->user_id,
+                        'type' => 'payment_recorded',
+                        'title' => 'Pembayaran Midtrans berhasil',
+                        'body' => $invoice->invoice_number.' · '.($paidTotal >= (float) $invoice->grand_total ? 'Lunas' : 'Pembayaran sebagian'),
+                    ]);
+                }
+                User::where('role', 'cashier')->get()->each(fn (User $cashier) => WorkshopNotification::create([
+                    'user_id' => $cashier->id,
+                    'type' => 'payment_recorded',
+                    'title' => 'Pembayaran online diterima',
+                    'body' => $invoice->invoice_number.' · Rp '.number_format((float) $lockedPayment->amount, 0, ',', '.'),
+                ]));
+            }
+        } elseif ($reversalStatus && $lockedPayment->status === 'paid') {
+            $lockedPayment->update(array_merge($gatewayFields, ['status' => 'reversed']));
+            $paidTotal = (float) $invoice->payments()->where('status', 'paid')->sum('amount');
+            $invoice->update([
+                'paid_total' => $paidTotal,
+                'status' => $paidTotal >= (float) $invoice->grand_total
+                    ? 'paid'
+                    : ($paidTotal > 0 ? 'partial' : 'unpaid'),
+            ]);
+
+            $notifyForReview('payment_reversed', 'Transaksi Midtrans dibatalkan atau dikembalikan');
+        } elseif ($partialAdjustmentStatus && $lockedPayment->status === 'paid') {
+            $lockedPayment->update($gatewayFields);
+            $notifyForReview('payment_adjustment_review', 'Penyesuaian transaksi Midtrans perlu diperiksa');
+        } elseif ($lockedPayment->status === 'pending' && ($failed || $reversalStatus || $partialAdjustmentStatus)) {
+            $lockedPayment->update(array_merge($gatewayFields, ['status' => 'failed']));
+        } else {
+            $lockedPayment->update($gatewayFields);
+        }
+    });
+
+    return response()->json(['status' => 'ok']);
+})->name('payments.midtrans.notification');
 
 Route::post('/notifications/{notification}/read', function (WorkshopNotification $notification) use ($assertActiveWorkspaceUser) {
     $assertActiveWorkspaceUser();

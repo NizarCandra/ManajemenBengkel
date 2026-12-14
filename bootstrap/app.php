@@ -14,6 +14,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // Required when the app is published through an HTTPS reverse proxy
         // such as ngrok, so Laravel recognises the original HTTPS request.
         $middleware->trustProxies(at: '*');
+        $middleware->validateCsrfTokens(except: ['payments/midtrans/notification']);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         //
